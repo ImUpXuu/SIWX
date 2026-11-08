@@ -15,6 +15,7 @@ import html as _html
 import json
 import logging
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -345,6 +346,16 @@ def download_media(feeds, media_dir: Path, cache_dir=None,
                                 tid=tid, idx=idx)
         if not r["ok"]:
             return tid, idx, suffix, None, 0, r.get("error"), r.get("reason")
+        if r.get("file"):
+            # 审计 D2：大文件已在磁盘缓存里（data=None），整文件直拷到导出
+            # 目录，不再读回内存。视频没有微信尾部，strip_wechat_tail 不适用。
+            src = Path(r["file"])
+            name = f"{tid}_{idx}{suffix}.{r['ext']}"
+            try:
+                shutil.copyfile(src, media_dir / name)
+            except OSError as e:
+                return tid, idx, suffix, None, 0, f"write: {e}", "write-error"
+            return tid, idx, suffix, f"media/{name}", src.stat().st_size, None, None
         data = sns_cdn.strip_wechat_tail(r["data"])
         name = f"{tid}_{idx}{suffix}.{r['ext']}"
         try:

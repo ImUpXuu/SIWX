@@ -9,6 +9,31 @@ function el(id) { return id ? document.getElementById(id) : null; }
 let logLevelDrop = null;
 const plgChoiceDrop = new Map();   // 挂载元素 → choice 类插件设置的下拉实例
 
+// 审计 D1：两套媒体缓存占用展示（只读，无独立清理入口）
+function fmtMb(b) { return ((b || 0) / 1048576).toFixed(1); }
+
+function mediaCacheRows(mc) {
+  if (!mc) return '';
+  const rows = [];
+  if (mc.chat) {
+    rows.push(`
+      <div class="ov-row">
+        <span>聊天图片缓存（内存）</span>
+        <span class="dim">${fmtMb(mc.chat.bytes)} / ${fmtMb(mc.chat.max_bytes)} MB · ${mc.chat.entries} 张</span>
+        <span class="pill pill-gray">进程内 · 关闭即释放</span>
+      </div>`);
+  }
+  if (mc.sns_media) {
+    rows.push(`
+      <div class="ov-row">
+        <span>朋友圈媒体缓存（磁盘）</span>
+        <span class="dim">${fmtMb(mc.sns_media.bytes)} / ${fmtMb(mc.sns_media.max_bytes)} MB</span>
+        <span class="pill pill-gray">超预算自动淘汰</span>
+      </div>`);
+  }
+  return rows.join('');
+}
+
 async function loadOverview() {
   const box = el('s-overview');
   try {
@@ -26,6 +51,7 @@ async function loadOverview() {
         <span class="dim">${esc(o.keystore.path)}</span>
         <span class="pill pill-green">${o.keystore.count} 条密钥</span>
       </div>
+      ${mediaCacheRows(o.media_cache)}
       ${rows}`;
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;

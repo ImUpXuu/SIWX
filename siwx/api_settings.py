@@ -86,6 +86,40 @@ def _dir_size(p: Path) -> int:
     return total
 
 
+def _media_cache_stats() -> dict:
+    """审计 D1：两套媒体缓存的只读占用统计（设置页展示用）。
+
+    只读不改：不做新的清理入口，现有「清除解密输出」整块删除已覆盖
+    sns_media（它在 output/<账号>/sns_media 下）。
+    """
+    stats: dict = {"chat": None, "sns_media": None}
+    try:
+        from siwx import media as _media
+        with _media._IMG_CACHE_LOCK:
+            stats["chat"] = {
+                "bytes": _media._IMG_CACHE_BYTES,
+                "max_bytes": _media._IMG_CACHE_MAX_BYTES,
+                "entries": len(_media._IMG_CACHE),
+            }
+    except Exception as e:  # noqa: BLE001  统计失败不影响概览其余部分
+        log.warn("settings", f"聊天图片缓存统计失败: {type(e).__name__}: {e}")
+    try:
+        from siwx import sns_cdn as _sns_cdn
+        total = 0
+        root = _out_root()
+        if root.is_dir():
+            for d in root.iterdir():
+                if d.is_dir():
+                    total += _dir_size(d / "sns_media")
+        stats["sns_media"] = {
+            "bytes": total,
+            "max_bytes": _sns_cdn.SNS_MEDIA_CACHE_MAX_BYTES,
+        }
+    except Exception as e:  # noqa: BLE001  统计失败不影响概览其余部分
+        log.warn("settings", f"sns_media 缓存统计失败: {type(e).__name__}: {e}")
+    return stats
+
+
 @bp.get("/overview")
 def overview():
     outputs = []
@@ -102,6 +136,7 @@ def overview():
     return jsonify({
         "keystore": {"count": len(keystore.load()), "path": str(keystore.store_path())},
         "outputs": outputs,
+        "media_cache": _media_cache_stats(),
         "output_root": str(root),
         "auto_sync": load_auto_sync(),
     })

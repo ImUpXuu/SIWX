@@ -1324,6 +1324,241 @@ class TestSnsCdnDiagnosis(IsolatedRootCase):
         self.assertEqual(body["hosts_tried"], 3)
 
 
+class TestSnsCdnBudgetAndLimits(IsolatedRootCase):
+    """审计 D1/D2/D3 回归：sns_media 磁盘预算、下载字节上限、重定向复校。"""
+
+    # ── 审计 D1：sns_media 磁盘缓存字节预算（mtime LRU） ─────────────
+
+    def test_cache_enforce_evicts_oldest_to_budget(self):
+        import os
+        d = self.tmp / "sns_media"
+        d.mkdir(parents=True)
+        old = d / "aaaa.jpg"
+        new = d / "bbbb.jpg"
+        part = d / "cccc.jpg.part"          # 崩溃残留的半截文件
+        old.write_bytes(b"x" * 100)
+        new.write_bytes(b"y" * 50)
+        part.write_bytes(b"z" * 10)
+        os.utime(old, (1000, 1000))          # 旧文件应先被淘汰
+        removed = sns_cdn._sns_cache_enforce(d, max_bytes=50, force=True)
+        self.assertFalse(old.exists())
+        self.assertTrue(new.exists())
+        self.assertFalse(part.exists())      # .part 见一个删一个
+        total = sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
+        self.assertLessEqual(total, 50)
+        self.assertGreaterEqual(removed, 1)
+
+    def test_cache_enforce_keeps_newest_single_oversize(self):
+        """单文件即超预算：删无可删时保底不删最新文件（不能把刚下的删掉）。"""
+        d = self.tmp / "sns_media"
+        d.mkdir(parents=True)
+        (d / "a.jpg").write_bytes(b"x" * 999)
+        removed = sns_cdn._sns_cache_enforce(d, max_bytes=10, force=True)
+        self.assertEqual(removed, 0)
+        self.assertTrue((d / "a.jpg").exists())
+
+    def test_fetch_media_write_triggers_enforce(self):
+        """写入磁盘缓存后必须触发预算 enforce（读路径零开销，写路径兜底）。"""
+        calls = []
+        orig_enforce = sns_cdn._sns_cache_enforce
+        orig_fetch = sns_cdn.fetch
+        sns_cdn._sns_cache_enforce = lambda *a, **k: calls.append(a) or 0
+        sns_cdn.fetch = lambda url, timeout=15.0, ctx=None: (b"\xff\xd8\xffDATA", {})
+        try:
+            r = sns_cdn.fetch_media("https://shmmsns.qpic.cn/mmsns/a/0?token=t",
+                                    cache_dir=self.tmp / "sns_media")
+        finally:
+            sns_cdn._sns_cache_enforce = orig_enforce
+            sns_cdn.fetch = orig_fetch
+        self.assertTrue(r["ok"])
+        self.assertTrue(calls)
+
+    # ── 审计 D2：下载字节上限 + 分块落盘解密 ─────────────────────────
+
+    def test_fetch_media_too_large(self):
+        """响应体超过 MAX_MEDIA_BYTES：reason=too-large，error 是给人看的中文。"""
+        orig_fetch = sns_cdn.fetch
+
+        def fake_fetch(url, timeout=15.0, ctx=None):
+            raise sns_cdn.MediaTooLargeError(sns_cdn.MAX_MEDIA_BYTES + 1)
+
+        sns_cdn.fetch = fake_fetch
+        try:
+            with self.assertLogs("siwx", level="WARNING"):
+                r = sns_cdn.fetch_media("https://shmmsns.qpic.cn/mmsns/a/0?token=t",
+                                        cache_dir=None)
+        finally:
+            sns_cdn.fetch = orig_fetch
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "too-large")
+        self.assertIn("MB", r["error"])
+        self.assertEqual(r["hosts_tried"], 1)     # 镜像域名不会更小，不重试
+
+    def test_fetch_enforces_max_bytes_while_chunked_read(self):
+        """fetch 本体：分块读取累计超限立即抛 MediaTooLargeError。"""
+        import email.message
+        from unittest import mock
+
+        class _FakeResp:
+            code, msg = 200, "OK"
+
+            def __init__(self, body):
+                self.headers = email.message.Message()
+                self._body = body
+
+            def read(self, n=-1):
+                out, self._body = self._body[:n], self._body[n:]
+                return out
+
+            def info(self):
+                return self.headers
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=None):
+                return _FakeResp(b"1234567890abcdefghij")   # 20B，按 5B 分块
+
+        old_max, old_chunk = sns_cdn.MAX_MEDIA_BYTES, sns_cdn._DOWNLOAD_CHUNK
+        sns_cdn.MAX_MEDIA_BYTES = 10
+        sns_cdn._DOWNLOAD_CHUNK = 5
+        try:
+            with mock.patch.object(sns_cdn.urllib.request, "build_opener",
+                                   return_value=_FakeOpener()):
+                with self.assertRaises(sns_cdn.MediaTooLargeError):
+                    sns_cdn.fetch("https://shmmsns.qpic.cn/mmsns/a/0")
+        finally:
+            sns_cdn.MAX_MEDIA_BYTES = old_max
+            sns_cdn._DOWNLOAD_CHUNK = old_chunk
+
+    def test_chunked_decrypt_matches_oneshot(self):
+        """分块解密与一次性解密逐字节一致（块边界不能扰动 ISAAC64 流）。"""
+        import random
+        old_chunk = sns_cdn._DOWNLOAD_CHUNK
+        sns_cdn._DOWNLOAD_CHUNK = 7          # 长度不整除，制造跨块边界
+        try:
+            rnd = random.Random(42)
+            plain = bytes(rnd.randrange(256) for _ in range(100))
+            key = 929615230
+            ks = sns_isaac64.keystream(key, len(plain))
+            enc = bytes(a ^ b for a, b in zip(plain, ks))
+            src = self.tmp / "raw"
+            dst = self.tmp / "dec"
+            src.write_bytes(enc)
+            sns_cdn.decrypt_isaac_file(src, dst, key)
+            self.assertEqual(dst.read_bytes(), plain)
+            self.assertEqual(sns_cdn.decrypt_isaac(enc, key), plain)
+        finally:
+            sns_cdn._DOWNLOAD_CHUNK = old_chunk
+
+    # ── 审计 D3：重定向后复校 host ───────────────────────────────────
+
+    @staticmethod
+    def _fake_transport(loc):
+        """带 ``redirect=1`` 的 URL 返回 302 → loc；其余 URL 返回 200 + body。"""
+        import email.message
+
+        class _Resp:
+            def __init__(self, code, location=None, body=b""):
+                self.code = code
+                self.msg = "Found" if code == 302 else "OK"
+                h = email.message.Message()
+                if location:
+                    h["Location"] = location
+                self.headers = h
+                self._body = body
+
+            def read(self, n=-1):
+                out, self._body = self._body[:n], self._body[n:]
+                return out
+
+            def info(self):
+                return self.headers
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_open(handler, req):
+            if "redirect=1" in req.full_url:
+                return _Resp(302, location=loc["v"])
+            return _Resp(200, body=b"IMGDATA")
+
+        return fake_open
+
+    def _patch_transport(self, loc):
+        from unittest import mock
+        fake = self._fake_transport(loc)
+        # http/https 两个入口都换成假传输层，重定向机制走真实 urllib 链路
+        return (mock.patch.object(sns_cdn.urllib.request.HTTPHandler, "http_open", fake),
+                mock.patch.object(sns_cdn.urllib.request.HTTPSHandler, "https_open", fake))
+
+    def test_redirect_to_cdn_domain_allowed(self):
+        """302 到同域（仍是微信 CDN）：正常跟随并拿到目标内容。"""
+        loc = {"v": "https://shmmsns.qpic.cn/mmsns/b/0"}
+        pa, pb = self._patch_transport(loc)
+        with pa, pb:
+            body, headers = sns_cdn.fetch("https://shmmsns.qpic.cn/mmsns/a/0?redirect=1")
+        self.assertEqual(body, b"IMGDATA")
+
+    def test_redirect_offsite_rejected(self):
+        """302 到非 CDN 域：fetch 抛 OffsiteRedirectError，
+        fetch_media 转成 reason=offsite-redirect（中文 error）。"""
+        loc = {"v": "https://evil.com/steal"}
+        pa, pb = self._patch_transport(loc)
+        with pa, pb:
+            with self.assertRaises(sns_cdn.OffsiteRedirectError):
+                sns_cdn.fetch("https://shmmsns.qpic.cn/mmsns/a/0?redirect=1")
+            with self.assertLogs("siwx", level="WARNING"):
+                r = sns_cdn.fetch_media(
+                    "https://shmmsns.qpic.cn/mmsns/a/0?redirect=1&token=t",
+                    cache_dir=None)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "offsite-redirect")
+        self.assertIn("重定向", r["error"])
+
+    def test_api_media_large_file_streams_from_cache(self):
+        """审计 D2：超过 MEDIA_INLINE_MAX_BYTES 的结果走 file 模式，
+        /api/sns/media 用 send_file(conditional=True) 流式发送而不是整包 Response。"""
+        from siwx.server import app
+        (self.tmp / "output" / "wxid_test_media").mkdir(parents=True, exist_ok=True)
+        c = app.test_client()
+        orig_fetch, orig_inline = sns_cdn.fetch, sns_cdn.MEDIA_INLINE_MAX_BYTES
+        sns_cdn.MEDIA_INLINE_MAX_BYTES = 4          # body 8B > 4B → file 模式
+        sns_cdn.fetch = lambda url, timeout=15.0, ctx=None: (b"\xff\xd8\xffDATA", {})
+        try:
+            r = c.get("/api/sns/media?url=https%3A%2F%2Fshmmsns.qpic.cn%2Fmmsns%2Fa%2F0"
+                      "&account=wxid_test_media")
+        finally:
+            sns_cdn.fetch = orig_fetch
+            sns_cdn.MEDIA_INLINE_MAX_BYTES = orig_inline
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data, b"\xff\xd8\xffDATA")
+        self.assertEqual(r.headers["X-SIWX-SNS-Cached"], "0")
+
+    def test_api_overview_reports_media_cache(self):
+        """审计 D1：/api/settings/overview 带两套缓存的只读占用统计。"""
+        from siwx.server import app
+        c = app.test_client()
+        mc = c.get("/api/settings/overview").get_json()["media_cache"]
+        self.assertIn("chat", mc)
+        self.assertIn("bytes", mc["sns_media"])
+        self.assertEqual(mc["sns_media"]["max_bytes"],
+                         sns_cdn.SNS_MEDIA_CACHE_MAX_BYTES)
+
+
 class TestSnsMcp(IsolatedRootCase):
     """MCP 层：直接调用 mcp_server 的 SNS 工具处理函数（不经 HTTP）。"""
 
