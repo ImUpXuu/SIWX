@@ -213,23 +213,41 @@ async function loadPluginSettings() {
   const card = el('s-plugins-card');
   const box = el('s-plugins');
   const hint = el('s-plugins-hint');
-  let data;
+  let data, lst;
   try {
-    data = await fetchJSON('/api/plugins/settings');
+    [data, lst] = await Promise.all([
+      fetchJSON('/api/plugins/settings'),
+      fetchJSON('/api/plugins').catch(() => ({ plugins: [] })),
+    ]);
   } catch (e) {
     card.hidden = true;
     return;                      // 插件系统不可用 → 整卡隐藏，不影响宿主
   }
-  const plugins = (data && data.plugins) || [];
-  if (!plugins.length) { card.hidden = true; return; }
+  // 审计 A1：合并加载报告（source/status，含已禁用条目）与设置项列表。
+  // 无设置项的插件（含已禁用）也要显示——否则没有地方看来源、点「启用」。
+  const meta = new Map(((lst && lst.plugins) || []).map(x => [x.name, x]));
+  const seen = new Set();
+  const rows = ((data && data.plugins) || []).map(p => {
+    seen.add(p.plugin);
+    const m = meta.get(p.plugin) || {};
+    return { plugin: p.plugin, version: p.version, description: p.description,
+             items: p.items, source: m.source || '', status: m.status || 'ok' };
+  });
+  for (const m of meta.values()) {
+    if (seen.has(m.name)) continue;
+    rows.push({ plugin: m.name, version: m.version || '', description: '',
+                items: [], source: m.source || '', status: m.status || 'ok' });
+  }
+  if (!rows.length) { card.hidden = true; return; }
 
   card.hidden = false;
-  const total = plugins.reduce((n, p) => n + p.items.length, 0);
-  hint.textContent = `${plugins.length} 个插件 · ${total} 项配置`;
+  const total = rows.reduce((n, p) => n + p.items.length, 0);
+  hint.textContent = `${rows.length} 个插件 · ${total} 项配置`;
 
   box.innerHTML = `
+    <div class="plg-risk">⚠ 插件以你的系统权限执行任意 Python 代码——只安装你信任来源的插件</div>
     <div id="s-plugins-list">
-      ${plugins.map(p => {
+      ${rows.map(p => {
         // 按 group 归组，保留声明顺序
         const groups = [];
         p.items.forEach(it => {
@@ -238,14 +256,22 @@ async function loadPluginSettings() {
           if (!bucket) { bucket = { name: g, items: [] }; groups.push(bucket); }
           bucket.items.push(it);
         });
+        const disabled = p.status === 'disabled';
+        const statusPill = disabled
+          ? '<span class="pill pill-amber">已禁用 · 重启生效</span>'
+          : (p.status === 'error' ? '<span class="pill pill-gray">加载失败</span>' : '');
         return `
-        <div class="plg-block">
+        <div class="plg-block${disabled ? ' plg-disabled' : ''}">
           <div class="plg-head">
             <b>${esc(p.plugin)}</b>
             <span class="pill pill-gray">v${esc(p.version || '?')}</span>
+            ${statusPill}
             <span class="dim">${esc(p.description || '')}</span>
+            <span class="dim plg-src" title="${esc(p.source || '')}">${esc(p.source || '来源未知')}</span>
+            <button class="btn btn-sm" data-plg-toggle="${esc(p.plugin)}"
+                    data-plg-action="${disabled ? 'enable' : 'disable'}">${disabled ? '启用' : '禁用'}</button>
           </div>
-          ${groups.map(g => `
+          ${p.items.length ? groups.map(g => `
             ${groups.length > 1 ? `<div class="plg-group">${esc(g.name)}</div>` : ''}
             <div class="s-actions">
               ${g.items.map(it => `
@@ -255,14 +281,35 @@ async function loadPluginSettings() {
                   ${it.help ? `<span class="dim">${esc(it.help)}</span>` : ''}
                   ${pluginControl(p.plugin, it)}
                 </div>`).join('')}
-            </div>`).join('')}
+            </div>`).join('')
+          : '<div class="dim" style="font-size:12px">该插件未提供设置项</div>'}
+          ${p.items.length ? `
           <div class="s-inline plg-save-row">
             <button class="btn btn-primary" data-plg-save="${esc(p.plugin)}">保存</button>
             <span class="dim" data-plg-status="${esc(p.plugin)}"></span>
-          </div>
+          </div>` : ''}
         </div>`;
       }).join('')}
     </div>`;
+
+  // 审计 A1：禁用/启用 → 改名端点（重启生效），成功后刷新列表 + toast
+  box.querySelectorAll('[data-plg-toggle]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.plgToggle;
+      const disable = btn.dataset.plgAction !== 'enable';
+      btn.disabled = true;
+      try {
+        const r = await fetchJSON(
+          `/api/plugins/${encodeURIComponent(name)}/${disable ? 'disable' : 'enable'}`,
+          { method: 'POST' });
+        toast(r.note || (disable ? '已禁用，重启后生效' : '已启用，重启后生效'));
+        await loadPluginSettings();          // 刷新列表（重新渲染后按钮已换新）
+      } catch (e) {
+        toast((disable ? '禁用' : '启用') + '失败：' + e.message, true);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    });
+  });
 
   // choice 类插件配置水合为自绘下拉
   box.querySelectorAll('.sxw-mount[data-type="choice"]').forEach(mount => {

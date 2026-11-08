@@ -331,6 +331,39 @@
     if (findPage(currentPageName())) navigate();
   }
 
+  /* ── 局域网暴露横幅（审计 A3）────────────────────────────────
+   * --trust-lan 启动时 /api/status 返回 exposed=true：API 含明文聊天读取
+   * 且无访问凭证，局域网内任何设备都可达。顶部常驻横幅提示，带关闭按钮；
+   * 关闭状态不持久化——每次启动重现，保证暴露态始终被看见。 */
+  let exposedBannerDismissed = false;
+
+  function updateExposedBanner(exposed) {
+    const old = document.getElementById('exposed-banner');
+    if (!exposed || exposedBannerDismissed) {
+      if (old) old.remove();
+      return;
+    }
+    if (old) return;                         // 已在展示，不重复插
+    const bar = document.createElement('div');
+    bar.id = 'exposed-banner';
+    bar.className = 'exposed-banner';
+    bar.setAttribute('role', 'alert');
+    const text = document.createElement('span');
+    text.className = 'exposed-banner-text';
+    text.textContent = '⚠ 当前对局域网开放（--trust-lan）：API 含明文聊天读取，且无访问凭证';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'exposed-banner-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', '关闭局域网暴露提示');
+    close.addEventListener('click', () => {
+      exposedBannerDismissed = true;         // 仅本轮会话：不写 localStorage，重启重现
+      bar.remove();
+    });
+    bar.append(text, close);
+    document.body.insertBefore(bar, document.body.firstChild);
+  }
+
   /* 侧栏微信状态 */
   async function sideStatus() {
     if (document.hidden) return;             // 后台标签页暂停轮询
@@ -338,6 +371,7 @@
       const s = await (await fetch('/api/status')).json();
       document.getElementById('side-wx').textContent =
         s.wechat_running ? `微信运行中 · ${s.pids.length} 进程` : '微信未运行';
+      updateExposedBanner(!!s.exposed);      // 审计 A3：复用同一轮询驱动暴露横幅
     } catch (e) {
       document.getElementById('side-wx').textContent = '后端离线';
     }

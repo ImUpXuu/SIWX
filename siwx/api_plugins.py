@@ -1,16 +1,18 @@
-"""插件 API —— 加载状态、菜单页数据、设置项、主题。
+"""插件 API —— 加载状态、菜单页数据、设置项、主题、禁用/启用。
 
 所有端点都遵循"零插件时返回空集合"的原则，前端据此静默跳过，
 保证不引入插件系统时行为完全一致。
 """
+import os
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
-from siwx import logger as log
+from siwx import logger as log, validate
 from siwx.plugins import ensure_loaded, registry
 from siwx.plugins import conditions as _conditions
 from siwx.plugins import config as _config
+from siwx.plugins import loader as _loader
 
 bp = Blueprint("plugins_api", __name__, url_prefix="/api/plugins")
 
@@ -20,14 +22,108 @@ bp = Blueprint("plugins_api", __name__, url_prefix="/api/plugins")
 
 @bp.get("")
 def list_plugins():
-    """全部插件的加载状态与贡献统计。"""
+    """全部插件的加载状态与贡献统计（含已禁用条目，status="disabled"）。"""
     ensure_loaded()
     rep = registry.report
+    plugins = rep.to_dicts() if rep else []
+    # 已禁用插件不会出现在加载报告里——单独列出，设置页才有地方点「启用」
+    loaded = {d["name"] for d in plugins}
+    for name, path in _loader.iter_disabled():
+        if name in loaded:
+            continue                     # 同名既在报告又在磁盘（异常态），以报告为准
+        plugins.append({
+            "name": name, "version": "", "source": f"dir:{path}",
+            "status": "disabled", "hooks": {},
+            "missing_requires": [], "error": "已禁用（.disabled）",
+        })
     return jsonify({
-        "plugins": rep.to_dicts() if rep else [],
+        "plugins": plugins,
         "counts": rep.counts() if rep else {"ok": 0, "degraded": 0, "error": 0},
         "hooks": registry.summary_counts(),
     })
+
+
+# ── 禁用 / 启用（审计 A1）───────────────────────────────────
+#
+# 约定与加载器一致：单文件 <name>.py ↔ <name>.py.disabled，
+# 包目录 <name>/ ↔ <name>.disabled/。改名只影响**下次启动**的加载，
+# 本次已加载进内存的插件不受影响，响应里明确提示重启生效。
+
+
+def _validated_plugin_name(name: str):
+    """插件名合法性校验（防路径穿越）。
+
+    走 siwx.validate 的既有口径：单段路径分量字符集 + 拒绝 "."/".."
+    （valid_account 允许这两个纯点值，但它们是路径分量不是插件名），
+    再用 within() 兜底确认拼出的目标仍落在插件目录内。
+    返回错误消息（None = 合法）。
+    """
+    if not name:
+        return "缺少插件名"
+    if not validate.valid_account(name) or name in (".", ".."):
+        return f"非法插件名: {name}"
+    root = _loader.plugins_root().resolve()
+    for enabled, disabled in _plugin_path_pairs(root, name):
+        for p in (enabled, disabled):
+            if not validate.within(p, root):
+                return f"插件路径越界: {name}"
+    return None
+
+
+def _plugin_path_pairs(root: Path, name: str):
+    """某插件名的启用/禁用两形态路径（单文件 + 包目录）。"""
+    return [
+        (root / f"{name}.py", root / f"{name}.py.disabled"),
+        (root / name, root / f"{name}.disabled"),
+    ]
+
+
+def _toggle_plugin(name: str, disable: bool):
+    """disable: 启用形态改名为 .disabled；enable: 反向。返回 (payload, status)。"""
+    err = _validated_plugin_name(name)
+    if err:
+        return {"error": err}, 400
+    root = _loader.ensure_root()
+    renamed, any_disabled, any_enabled = [], False, False
+    for enabled, disabled in _plugin_path_pairs(root, name):
+        any_disabled |= disabled.exists()
+        any_enabled |= enabled.exists()
+        if disable and enabled.exists():
+            src, dst = enabled, disabled
+        elif not disable and disabled.exists():
+            src, dst = disabled, enabled
+        else:
+            continue
+        try:
+            os.replace(src, dst)         # 同目录改名；目标已存在时前面的检查已排除
+        except OSError as e:
+            log.error("plugin", f"{name} {'禁用' if disable else '启用'}失败: {e}")
+            return {"error": f"文件改名失败: {e}"}, 500
+        renamed.append(dst.name)
+    if not renamed:
+        if disable and any_disabled:
+            return {"error": f"插件已处于禁用状态: {name}"}, 409
+        if not disable and any_enabled:
+            return {"error": f"插件已处于启用状态: {name}"}, 409
+        return {"error": f"插件不存在: {name}"}, 404
+    action = "禁用" if disable else "启用"
+    log.warn("plugin", f"插件 {name} 已{action}（改名 {', '.join(renamed)}），重启后生效")
+    return {"ok": True, "plugin": name, "renamed": renamed,
+            "note": "已修改磁盘文件，重启应用后生效"}, 200
+
+
+@bp.post("/<name>/disable")
+def disable_plugin(name):
+    """禁用插件：文件改名追加 .disabled（加载器跳过约定）。"""
+    payload, status = _toggle_plugin(name, disable=True)
+    return jsonify(payload), status
+
+
+@bp.post("/<name>/enable")
+def enable_plugin(name):
+    """启用插件：去掉 .disabled 后缀（与禁用互为逆操作）。"""
+    payload, status = _toggle_plugin(name, disable=False)
+    return jsonify(payload), status
 
 
 # ── 菜单页 ──────────────────────────────────────────────────

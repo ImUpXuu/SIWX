@@ -38,3 +38,13 @@
   .m-cmdbox code, .m-cmdbox pre { padding-right: 12px; padding-top: 46px; }
   .m-cmdbox .copy-btn { left: 8px; right: auto; }
 }
+
+/* 审计 A2：插件工具分区——与内置工具在视觉上区分开，标注权限来源 */
+.m-plugin-zone {
+  margin-top: 14px; padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.m-plugin-head {
+  font-size: 12px; font-weight: 700; color: var(--warn);
+  margin-bottom: 8px;
+}

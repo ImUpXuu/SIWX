@@ -850,6 +850,9 @@ def status():
     return jsonify({
         "wechat_running": bool(pids),
         "pids": pids,
+        # 审计 A3：--trust-lan 时前端顶部常驻暴露横幅（无访问凭证 + 明文聊天
+        # 读取对局域网可达，用户有权随时知道当前处于暴露态）
+        "exposed": bool(_BOUND.get("trust_lan")),
         **snap,
     })
 

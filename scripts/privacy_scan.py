@@ -25,15 +25,21 @@ from pathlib import Path
 # 脚本自身定位在 scripts/ 下，仓库根即上一级（与 check_version_consistency.py 同构）
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# 审计 A4：手机号/邮箱正则改从 siwx.redaction 取（敏感项模式单一数据源，
+# 与 logger 的改写共用定义、行为各自实现）。sys.path 注入与下方 fixtures.py
+# 的加载先例同构；siwx/__init__.py 仅版本字面量，import 无副作用。
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from siwx.redaction import EMAIL_RE, PHONE_RE  # noqa: E402
+
 # ── 规则 ────────────────────────────────────────────────────────────
 RULES = [
     ("wxid", re.compile(r"\bwxid_[a-z0-9_]{6,}\b", re.I)),
     ("群 id", re.compile(r"\b\d{6,}@chatroom\b")),
-    ("手机号", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+    ("手机号", PHONE_RE),
     ("64 位十六进制密钥", re.compile(r"\b[0-9a-fA-F]{64}\b")),
     ("本机用户路径", re.compile(r"(?:Users[\\/]+|/home/)([A-Za-z][\w.-]*)")),
-    ("个人邮箱", re.compile(
-        r"\b[\w.+-]+@(?:qq|gmail|163|126|outlook|foxmail|icloud|hotmail)\.com\b", re.I)),
+    ("个人邮箱", EMAIL_RE),
 ]
 
 # ── 白名单：仓库里已有的合成占位符（新增占位符请同步补到这里）────────
