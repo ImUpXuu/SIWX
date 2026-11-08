@@ -377,6 +377,14 @@ async function runExtract(acc, btn) {
               resBox.innerHTML =
                 `<span class="badge ${full ? 'badge-full' : 'badge-part'}">密钥 ${mine.verified}/${mine.total_salts}</span>` +
                 (dec ? ` <span class="badge badge-full">解密 ${dec.ok} 库（缓存 ${dec.cached || 0}）</span>` : '');
+              // 审计 B2：部分命中要点破——未解密的库对应会话会静默缺失，
+              // 只给徽章用户不会知道原因，必须在旁边说清现象与下一步
+              if (!full && (mine.warnings || []).length) {
+                resBox.innerHTML +=
+                  `<div class="ds-partial-warn">⚠ ${mine.verified}/${mine.total_salts} 命中，` +
+                  `其余库未解密，会话会缺失；在微信中打开对应聊天后点「重新提取」。</div>`;
+                toast(`密钥部分命中 ${mine.verified}/${mine.total_salts}，部分会话会缺失`, true);
+              }
             } else {
               resBox.innerHTML = '<span class="badge badge-full">完成</span>';
             }

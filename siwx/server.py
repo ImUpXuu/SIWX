@@ -453,6 +453,13 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
                     _log(f"[job] 账号 {wxid}: 解密完成 {dec['ok']} 成功")
                 accounts.append({**rep, "decrypt": dec})
             report = {"kind": "auto", "accounts": accounts}
+            # 审计 B2：密钥部分命中要点破——账号报告里的结构化警告聚合成
+            # 任务级 warnings 数组，前端设置页据此渲染说明（新增键，不影响
+            # 只读 accounts 的既有消费者）
+            warns = [w for a in accounts for w in (a.get("warnings") or [])]
+            if warns:
+                report["warnings"] = warns
+                _log(f"[job] ▲ {len(warns)} 个库未解密（密钥部分命中），对应会话会缺失")
             _log(f"[job] 全自动完成")
 
         elif mode == "sync":
@@ -460,6 +467,7 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
             dirs = find_wechat_data_dirs()
             if not dirs:
                 raise RuntimeError("未找到微信数据目录")
+            partial_warns = []   # 审计 B2：密钥部分命中的结构化警告
             for wxid, db in dirs:
                 if _cancel_event.is_set():
                     _log("[sync] 已按用户请求取消：剩余账号跳过")
@@ -469,6 +477,7 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
                 rep = extract.extract_keys_for_dir(db, _log,
                                                    entries=entries, use_memory=True)
                 _log(f"[sync] {wxid}: 密钥 {rep['verified']}/{rep['total_salts']}")
+                partial_warns.extend(rep.get("warnings") or [])
                 if rep["verified"] > 0:
                     dec = extract.decrypt_dir(
                         db, str(_paths.out_root() / wxid), _log,
@@ -477,6 +486,10 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
                     _log(f"[sync] {wxid}: 解密 {dec['ok']} 成功 / "
                          f"缓存 {dec['cached']} / 新增 {dec['failed']}")
             report = {"kind": "sync", "message": "增量同步完成"}
+            # 审计 B2：部分命中的结构化警告随任务报告带出（同 auto 分支口径）
+            if partial_warns:
+                report["warnings"] = partial_warns
+                _log(f"[sync] ▲ {len(partial_warns)} 个库未解密（密钥部分命中），对应会话会缺失")
 
         elif mode == "export":
             from siwx import exporter

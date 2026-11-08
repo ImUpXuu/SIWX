@@ -6477,5 +6477,205 @@ class TestRecordVoiceSubitemExport(TempRootCase):
         self.assertNotIn("mediaFile", rec["items"][1])
 
 
+# ── 审计 B1：导出完整性计数透传到返回值/结果面板 ─────────────────
+
+class TestExportIntegrityPassthrough(TempRootCase):
+    """审计 B1：parse（兜底文案/引用解析失败等）与 media（requested/ok/skipped）
+    计数此前只进 manifest.json——pack="zip" 时 export_dir 被 rmtree，manifest
+    随之消失，结果面板什么都显示不出来。修复后返回值是唯一幸存通道；
+    run_export_multi 的 per-session results 此前还缺 truncated（前端死信号）。"""
+
+    def test_run_export_zip_keeps_parse_and_media(self):
+        """zip 打包删除 export_dir 后，返回值仍带 parse/media 完整计数。"""
+        acc, account, chat = make_account(self.tmp, n_texts=12, include_images=True)
+        res = exporter.run_export(acc, account, chat, "联系人B", "json",
+                                  want_media=True, want_avatars=False,
+                                  export_root=self.tmp / "exports", pack="zip")
+        # zip 路径下 manifest.json 已随 export_dir 被删，只剩返回值
+        self.assertTrue(Path(res["zip"]).is_file())
+        self.assertFalse((Path(res["export_dir"]) / "manifest.json").exists())
+        # parse：12 条消息（9 文本 + 3 图片位）；"[图片]" 占位计入兜底文案
+        self.assertEqual(sum(res["parse"]["type_counts"].values()), 12)
+        self.assertEqual(res["parse"]["fallback_labels"], 3)
+        self.assertEqual(res["parse"]["quote_failed"], 0)
+        # media：键名与 manifest 现有字段一致；include_images 每 5 条 1 张图
+        # （i=0,5,10 → 3 张），无真实密钥全部解不出 → requested=3 / ok=0
+        m = res["media"]
+        self.assertEqual(m["images_requested"], 3)
+        self.assertEqual(m["images_ok"], 0)
+        self.assertEqual(m["videos_requested"], 0)
+        self.assertEqual(m["files_requested"], 0)
+
+    def test_run_export_multi_sessions_and_aggregate(self):
+        """批量路径：per-session results 带 parse/media/truncated，聚合求和。"""
+        acc, account, chat = make_account(self.tmp, n_texts=12)
+        res = exporter.run_export_multi(
+            acc, account,
+            [{"chat": chat, "display": "会话甲"}, {"chat": chat, "display": "会话乙"}],
+            fmt="json", export_root=self.tmp / "multi", pack="folder")
+        for s in res["sessions"]:
+            self.assertEqual(s["message_count"], 12)
+            # truncated 此前整体缺失 → 前端截断提示在批量路径是死信号
+            # （P3-8 口径：无截断也按格式记 0）
+            self.assertEqual(s["truncated"], {"json": 0})
+            self.assertEqual(s["parse"]["fallback_labels"], 0)
+            self.assertIn("images_requested", s["media"])
+        # 聚合：parse 各键跨会话求和（12 条 × 2 会话 = 24）
+        self.assertEqual(sum(res["parse"]["type_counts"].values()), 24)
+        self.assertEqual(res["parse"]["fallback_labels"], 0)
+        self.assertEqual(res["media"]["images_requested"], 0)
+        self.assertEqual(res["truncated"], {"json": 0})
+
+    def test_truncated_propagates_through_multi_report(self):
+        """截断计数走通全链路：xlsx 单元格超限 → per-session 与聚合都可见。"""
+        acc, account, chat = make_account(self.tmp, n_texts=1)
+        conn = sqlite3.connect(acc / "message" / "message_0.db")
+        # XLSX_CELL_LIMIT=30000：塞一条 30001 字符消息触发截断
+        conn.execute("INSERT INTO " + _msg_table(chat) +
+                     " VALUES (99, 1099, 1, 1700000099, 0, 1, ?, NULL)",
+                     ("超" * 30001,))
+        conn.commit()
+        conn.close()
+        res = exporter.run_export_multi(acc, account, [{"chat": chat}],
+                                        fmt="xlsx",
+                                        export_root=self.tmp / "trunc",
+                                        pack="folder")
+        self.assertEqual(res["sessions"][0]["truncated"], {"xlsx": 1})
+        self.assertEqual(res["truncated"], {"xlsx": 1})
+
+
+# ── 审计 B2：密钥部分命中要点破 ─────────────────────────────────
+
+class TestPartialKeyWarning(TempRootCase):
+    """审计 B2：0 < verified < total_salts 时此前只在全灭（verified == 0）
+    才解释，部分命中完全静默——9/12 个库解不开，用户看到的是"数据本来
+    就这样"。修复后 extract 报告带结构化 warnings（盐一律掩码，绝不输出
+    原文），server 的 auto/sync 任务报告聚合携带，CLI 路径账号行点破。"""
+
+    def _salts(self):
+        return [
+            {"salt": "a" * 32, "dbs": ["message_0.db"], "verified": True,
+             "strategy": "缓存", "key_masked": "ab12cd…ef34"},
+            {"salt": "b" * 32, "dbs": ["message_0.db", "media_0.db"],
+             "verified": False, "strategy": None, "key_masked": None},
+            {"salt": "c" * 32, "dbs": ["message_fts.db"], "verified": False,
+             "strategy": None, "key_masked": None},
+        ]
+
+    def test_partial_hit_generates_structured_warnings(self):
+        from siwx import extract
+        ws = extract._partial_key_warnings(self._salts(), 1, 3)
+        self.assertEqual(len(ws), 2)
+        self.assertTrue(all(w["type"] == "partial_keys" for w in ws))
+        self.assertEqual([w["verified"] for w in ws], [1, 1])
+        self.assertEqual([w["total"] for w in ws], [3, 3])
+        self.assertEqual(ws[0]["dbs"], ["message_0.db", "media_0.db"])
+        # 原始 salt 绝不出现；掩码口径复用 mask_key（6+4）
+        blob = json.dumps(ws, ensure_ascii=False)
+        self.assertNotIn("b" * 32, blob)
+        self.assertNotIn("c" * 32, blob)
+        self.assertIn("…", ws[0]["salt_masked"])
+        self.assertTrue(all(w["hint"] for w in ws))
+
+    def test_no_warning_on_full_or_zero_hit(self):
+        from siwx import extract
+        salts = self._salts()
+        self.assertEqual(extract._partial_key_warnings(salts, 3, 3), [])
+        # 全灭走函数末尾既有的成因提示块，不在这里重复
+        self.assertEqual(extract._partial_key_warnings(salts, 0, 3), [])
+
+    def test_extract_report_attaches_warnings_and_logs(self):
+        """全链路：两个 salt 只命中一个 → report 带 warnings + 日志点破。"""
+        from siwx import extract
+        from siwx.sqlcipher import DbEntry
+        # page1 前 16 字节即 salt（verify 夹具按 p1[:16] 识别）
+        page1_aa = bytes.fromhex("aa" * 16) + b"\x00" * 4080
+        page1_bb = bytes.fromhex("bb" * 16) + b"\x00" * 4080
+        entries = [
+            DbEntry("contact/contact.db",
+                    self.tmp / "contact" / "contact.db", 8192,
+                    "aa" * 16, page1_aa),
+            DbEntry("message/message_0.db",
+                    self.tmp / "message" / "message_0.db", 8192,
+                    "bb" * 16, page1_bb),
+        ]
+        lines = []
+        old = (extract.parse_key, extract.verify_enc_key, extract.run_strategies)
+        extract.parse_key = lambda k: b"\x00" * 32
+        # 只有 salt aa 验证通过；bb 留在未验证侧（含交叉验证复测）
+        extract.verify_enc_key = lambda kb, p1: p1[:16].hex() == "aa" * 16
+        extract.run_strategies = lambda ctx: None
+        try:
+            rep = extract.extract_keys_for_dir(
+                str(self.tmp / "wxid_test" / "db_storage"), lines.append,
+                preset={"aa" * 16: "ab" * 32}, entries=entries)
+        finally:
+            (extract.parse_key, extract.verify_enc_key,
+             extract.run_strategies) = old
+        self.assertEqual(rep["verified"], 1)
+        self.assertEqual(rep["total_salts"], 2)
+        ws = rep["warnings"]
+        self.assertEqual(len(ws), 1)
+        self.assertEqual(ws[0]["type"], "partial_keys")
+        self.assertEqual(ws[0]["dbs"], ["message/message_0.db"])
+        # 警告本体不带原始 salt（report.salts[] 含原文属既有内部结构，不在此列）
+        self.assertNotIn("bb" * 16, json.dumps(ws, ensure_ascii=False))
+        self.assertTrue(any("部分命中" in m for m in lines),
+                        f"日志未点破部分命中: {lines[-6:]}")
+
+    def _fake_rep(self):
+        return {"wxid": "wxid_test", "db_dir": "x", "db_count": 1,
+                "total_salts": 3, "verified": 1, "cached": 0,
+                "duration_ms": 1, "salts": [],
+                "warnings": [{"type": "partial_keys", "verified": 1,
+                              "total": 3, "salt_masked": "aa12cd…wxyz",
+                              "dbs": ["message_0.db"], "hint": "重新提取"}]}
+
+    def test_auto_all_logs_partial_note(self):
+        """CLI 路径（auto_all）账号行对部分命中点破（细节块已随提取函数打出）。"""
+        from siwx import extract
+        lines = []
+        with mock.patch.object(extract, "_discover",
+                               return_value=[("wxid_test", "db_storage")]), \
+             mock.patch.object(extract, "_collect_entries_by_dir",
+                               return_value={"db_storage": []}), \
+             mock.patch.object(extract, "_keystore_preset", return_value={}), \
+             mock.patch.object(extract, "extract_keys_for_dir",
+                               return_value=self._fake_rep()), \
+             mock.patch.object(extract, "decrypt_dir",
+                               return_value={"ok": 0, "cached": 0, "failed": 0}):
+            extract.auto_all(str(self.tmp / "out"), log=lines.append)
+        self.assertTrue(any("部分命中" in m for m in lines),
+                        f"CLI 账号行未点破部分命中: {lines[-6:]}")
+
+    def test_server_auto_report_carries_warnings(self):
+        from siwx import extract, server
+        with mock.patch.object(extract, "extract_keys_for_dir",
+                               return_value=self._fake_rep()), \
+             mock.patch.object(extract, "decrypt_dir",
+                               return_value={"ok": 0, "cached": 0, "failed": 0}), \
+             mock.patch.object(server, "find_wechat_data_dirs",
+                               return_value=[("wxid_test", "db_storage")]):
+            server._run_job("auto")
+        rep = server._job["report"]
+        self.assertEqual(rep["kind"], "auto")
+        self.assertEqual(rep["accounts"][0]["warnings"][0]["type"], "partial_keys")
+        self.assertEqual(rep["warnings"][0]["type"], "partial_keys")
+
+    def test_server_sync_report_carries_warnings(self):
+        from siwx import extract, server
+        with mock.patch.object(extract, "extract_keys_for_dir",
+                               return_value=self._fake_rep()), \
+             mock.patch.object(extract, "decrypt_dir",
+                               return_value={"ok": 0, "cached": 0, "failed": 0}), \
+             mock.patch.object(server, "find_wechat_data_dirs",
+                               return_value=[("wxid_test", "db_storage")]), \
+             mock.patch.object(server, "collect_db_files", return_value=[]):
+            server._run_job("sync")
+        rep = server._job["report"]
+        self.assertEqual(rep["kind"], "sync")
+        self.assertEqual(rep["warnings"][0]["type"], "partial_keys")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1056,6 +1056,31 @@ def run_export(acc_out_dir: Path, account: str, chat: str, display: str,
     # ── 导出完整性清单（审计 G2）──────────────────────────
     # 各类型解析成功/兜底计数、媒体失败分布随导出落盘，用户能直接看到
     # "这次导出缺了什么"，而不是事后靠翻日志。
+    # 审计 B1：media 计数收成一份，同时进 manifest 与返回值——pack="zip"
+    # 时 export_dir 会被 rmtree，manifest.json 随之消失，返回值是唯一幸存通道。
+    media_manifest = {
+        # 口径修正（P3）：未请求图片时 requested 应为 0，而非实际采集数
+        "images_requested": len(images) if want_media else 0,
+        "images_ok": stats_media,
+        "voices_requested": len(voices) if want_voice else 0,
+        "voices_ok": stats_voice,
+        "stickers_requested": len(stickers) if want_media else 0,
+        "stickers_ok": stats_sticker,
+        # P2-2：视频/文件附件（msg/video、msg/file，明文未加密直接复制）。
+        # skipped = 文件缺失（微信自动清理/未下载）+ 复制失败，不阻塞导出
+        "videos_requested": video_stats["requested"] if want_media else 0,
+        "videos_ok": video_stats["ok"],
+        "videos_skipped": video_stats["skipped"] if want_media else 0,
+        "files_requested": file_stats["requested"] if want_media else 0,
+        "files_ok": file_stats["ok"],
+        "files_skipped": file_stats["skipped"] if want_media else 0,
+        # P2-3：合并转发子项里的语音/视频/文件计数留痕。语音子项已随
+        # want_voice 导出（计入 voices_requested/ok）；视频/文件子项
+        # 暂不在导出范围（原文件无稳定 md5 定位键），仅计数
+        "record_subitem_voices": rec_subitems["voice"],
+        "record_subitem_videos": rec_subitems["video"],
+        "record_subitem_files": rec_subitems["file"],
+    }
     export_manifest = {
         "generator": GENERATOR, "export_version": EXPORT_VERSION,
         "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -1067,29 +1092,7 @@ def run_export(acc_out_dir: Path, account: str, chat: str, display: str,
         "truncated": truncated_by_fmt,
         "files": files,
         "parse": stats_manifest.to_dict(),
-        "media": {
-            # 口径修正（P3）：未请求图片时 requested 应为 0，而非实际采集数
-            "images_requested": len(images) if want_media else 0,
-            "images_ok": stats_media,
-            "voices_requested": len(voices) if want_voice else 0,
-            "voices_ok": stats_voice,
-            "stickers_requested": len(stickers) if want_media else 0,
-            "stickers_ok": stats_sticker,
-            # P2-2：视频/文件附件（msg/video、msg/file，明文未加密直接复制）。
-            # skipped = 文件缺失（微信自动清理/未下载）+ 复制失败，不阻塞导出
-            "videos_requested": video_stats["requested"] if want_media else 0,
-            "videos_ok": video_stats["ok"],
-            "videos_skipped": video_stats["skipped"] if want_media else 0,
-            "files_requested": file_stats["requested"] if want_media else 0,
-            "files_ok": file_stats["ok"],
-            "files_skipped": file_stats["skipped"] if want_media else 0,
-            # P2-3：合并转发子项里的语音/视频/文件计数留痕。语音子项已随
-            # want_voice 导出（计入 voices_requested/ok）；视频/文件子项
-            # 暂不在导出范围（原文件无稳定 md5 定位键），仅计数
-            "record_subitem_voices": rec_subitems["voice"],
-            "record_subitem_videos": rec_subitems["video"],
-            "record_subitem_files": rec_subitems["file"],
-        },
+        "media": media_manifest,
         "avatar_count": stats_ava,
     }
     try:
@@ -1155,6 +1158,10 @@ def run_export(acc_out_dir: Path, account: str, chat: str, display: str,
         "format": fmt, "pack": pack,
         "message_count": output_count, "written_total": written_total,
         "truncated": truncated_by_fmt,
+        # 审计 B1：完整性计数透传给结果面板（zip 打包后 manifest 已被
+        # rmtree，这两个键是前端拿到 parse/media 计数的唯一通道）
+        "parse": stats_manifest.to_dict() if stats_manifest else {},
+        "media": media_manifest,
         "media_count": stats_media + stats_voice,
         "image_count": stats_media, "voice_count": stats_voice,
         "video_count": video_stats["ok"],
@@ -1467,6 +1474,23 @@ def _write_xlsx_batch(path, acc_dir, chat, start_ts, end_ts, account, names, med
     return count
 
 
+def _merge_count_dicts(dicts) -> dict:
+    """把若干 {键: 计数} 按键求和（审计 B1：多会话 parse/truncated 聚合）。
+
+    parse.type_counts 这类二级 dict（localType → 条数）也按二级键合并；
+    非数值一律当 0 处理，坏数据不炸聚合。"""
+    out: dict = {}
+    for d in dicts:
+        for k, v in (d or {}).items():
+            if isinstance(v, dict):
+                sub = out.setdefault(k, {})
+                for sk, sv in v.items():
+                    sub[sk] = sub.get(sk, 0) + (sv if isinstance(sv, int) else 0)
+            else:
+                out[k] = out.get(k, 0) + (v if isinstance(v, int) else 0)
+    return out
+
+
 def run_export_multi(acc_out_dir: Path, account: str, chats: list,
                      fmt: "str | list[str]" = "json",
                      start_ts=None, end_ts=None,
@@ -1530,11 +1554,18 @@ def run_export_multi(acc_out_dir: Path, account: str, chats: list,
                             "media_count": res.get("media_count", 0),
                             "image_count": res.get("image_count", 0),
                             "voice_count": res.get("voice_count", 0),
+                            "video_count": res.get("video_count", 0),
+                            "file_count": res.get("file_count", 0),
                             "avatar_count": res.get("avatar_count", 0),
                             "file": res.get("file"),
                             "files": res.get("files", []),
                             "size_bytes": size_bytes,
-                            "duration_ms": res.get("duration_ms", 0)})
+                            "duration_ms": res.get("duration_ms", 0),
+                            # 审计 B1：完整性计数逐会话抄传（truncated 此前
+                            # 缺失导致前端截断提示在批量路径是死信号）
+                            "parse": res.get("parse") or {},
+                            "media": res.get("media") or {},
+                            "truncated": res.get("truncated") or {}})
             progress(endp, f"[{i + 1}/{n}] √ {display or chat} ({res.get('message_count', 0)} 条)")
         except ExportCancelled:
             cancelled = True
@@ -1575,6 +1606,9 @@ def run_export_multi(acc_out_dir: Path, account: str, chats: list,
             zip_size = Path(zip_path).stat().st_size
         except OSError:
             zip_size = None
+    # 审计 B1：完整性计数跨会话聚合——parse 各键求和（type_counts 按二级键
+    # 合并）、media 各项 requested/ok/skipped 求和、truncated 按格式求和
+    # （前端 Object.entries 过滤 >0，求和后口径不变）
     return {
         "total_dir": str(total_dir), "zip": zip_path, "zips": zips,
         "zip_size": zip_size,
@@ -1584,6 +1618,11 @@ def run_export_multi(acc_out_dir: Path, account: str, chats: list,
         "media_count": sum(r.get("media_count", 0) for r in results),
         "image_count": sum(r.get("image_count", 0) for r in results),
         "voice_count": sum(r.get("voice_count", 0) for r in results),
+        "video_count": sum(r.get("video_count", 0) for r in results),
+        "file_count": sum(r.get("file_count", 0) for r in results),
         "avatar_count": sum(r.get("avatar_count", 0) for r in results),
+        "parse": _merge_count_dicts(r.get("parse") for r in results),
+        "media": _merge_count_dicts(r.get("media") for r in results),
+        "truncated": _merge_count_dicts(r.get("truncated") for r in results),
         "duration_ms": int((time.time() - t0) * 1000),
     }

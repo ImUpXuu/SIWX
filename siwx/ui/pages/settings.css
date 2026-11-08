@@ -60,3 +60,6 @@
   .plg-block .s-item { grid-template-columns: 1fr; }
   .ov-row { grid-template-columns: 1fr; gap: 4px; }
 }
+
+/* 审计 B2：密钥部分命中的点破说明（badge-part 旁的可读补充） */
+.ds-partial-warn { margin-top: 6px; font-size: 12px; color: var(--warn); word-break: break-word; }

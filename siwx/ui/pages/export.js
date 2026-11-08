@@ -874,6 +874,21 @@ function fmtSize(n) {
   return n + ' B';
 }
 
+/** 媒体成功计数段（审计 B1）：requested > ok 时追加"（请求 N，缺 M）"，
+ *  数据来自 run_export 透传的 media 计数；某类计数全为 0 就不显示 */
+function mediaLine(s) {
+  const m = s.media || {};
+  const seg = (label, ok, req) => {
+    if (!ok && !req) return '';
+    const miss = req > (ok || 0) ? `（请求 ${req}，缺 ${req - (ok || 0)}）` : '';
+    return ` · ${label} ${ok || 0}${miss}`;
+  };
+  return seg('图片', s.image_count, m.images_requested) +
+    seg('语音', s.voice_count, m.voices_requested) +
+    seg('视频', s.video_count, m.videos_requested) +
+    seg('文件', s.file_count, m.files_requested);
+}
+
 /** 单个会话结果行：成功带下载链接与耗时/大小，失败标红带原因和复制按钮 */
 function sessionResultLine(s) {
   if (s.error) {
@@ -885,7 +900,7 @@ function sessionResultLine(s) {
   const dl = fileList.length ? ' · ' + fileList.map((f, i) =>
     `<a href="/api/export/download?path=${encodeURIComponent(f)}">下载文件${fileList.length > 1 ? `(${i + 1})` : ''}</a>`
   ).join(' / ') : '';
-  const media = (s.image_count || s.voice_count) ? ` · 图片 ${s.image_count || 0} · 语音 ${s.voice_count || 0}` : '';
+  const media = mediaLine(s);
   const size = s.size_bytes ? ` · ${fmtSize(s.size_bytes)}` : '';
   const dur = s.duration_ms ? ` · ${(s.duration_ms / 1000).toFixed(1)}s` : '';
   return `<div class="res-meta">✓ ${esc(s.display)} — ${s.message_count} 条消息${media}${size}${dur}${dl}</div>`;
@@ -982,7 +997,7 @@ function renderResult(job) {
     (r.cancelled ? '⏹ 已取消：' : '✔ 导出完成：') +
     `${r.ok_count}/${r.sessions.length} 个会话` +
     (failed.length ? `（${failed.length} 个失败）` : '') +
-    `，共 ${r.message_count} 条消息，图片 ${r.image_count || 0}，语音 ${r.voice_count || 0}，头像 ${r.avatar_count}（${dur}s）` +
+    `，共 ${r.message_count} 条消息，图片 ${r.image_count || 0}，语音 ${r.voice_count || 0}，视频 ${r.video_count || 0}，头像 ${r.avatar_count}（${dur}s）` +
     (r.cancelled ? '（已完成部分的产物保留）' : '') + '</div>');
   if (echo) lines.push(echo);
   // P3-8：截断不是失败，但必须让用户看见（各格式阈值不同，按格式列出）
@@ -991,6 +1006,14 @@ function renderResult(job) {
     lines.push(`<div class="res-meta res-part">⚠ 内容截断：` +
       truncEntries.map(([fmt, n]) => `${esc(fmt)} ${n} 条`).join(' · ') +
       '（长消息超出该格式上限，完整内容请改用 JSON/CSV/TXT）</div>');
+  }
+  // 审计 B1：解析兜底/引用失败计数透传（run_export_multi 已跨会话求和）。
+  // 全为 0 时不显示，避免每次导出都多一行噪音。
+  const fallback = (r.parse && r.parse.fallback_labels) || 0;
+  const quoteFail = (r.parse && r.parse.quote_failed) || 0;
+  if (fallback || quoteFail) {
+    lines.push(`<div class="res-meta res-part">⚠ 本次兜底文案 ${fallback} 条 / 引用解析失败 ${quoteFail} 条` +
+      '（对应位置以占位文案导出，明细见导出目录 manifest.json）</div>');
   }
   lines.push(dirActionsHtml(r.total_dir));
   // 方案 A：本次导出含 JSON 时，结果面板可就地补生成 Markdown/HTML
