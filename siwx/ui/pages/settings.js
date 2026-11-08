@@ -6,6 +6,27 @@ const { esc, fetchJSON, copyText, toast, startJob, renderLog, fmtTs } = window.S
 
 function el(id) { return id ? document.getElementById(id) : null; }
 
+/* ── 平台判定（审计 E2）：以服务端 /api/settings/env 的 info.system
+ * （windows/darwin/linux）为准，模块级缓存只取一次；端点失败回退
+ * navigator.platform（onboarding 同口径，但页面模块各自持有缓存）。 */
+let _systemPromise = null;
+function serverSystem() {
+  if (!_systemPromise) {
+    _systemPromise = fetchJSON('/api/settings/env')
+      .then(d => {
+        const s = (d.info && d.info.system) || '';
+        return ['windows', 'darwin', 'linux'].includes(s) ? s : '';
+      })
+      .catch(() => '');
+  }
+  return _systemPromise;
+}
+function isWinPlatform() {
+  return serverSystem().then(sys => sys
+    ? sys === 'windows'
+    : /^Win/i.test(navigator.platform || ''));
+}
+
 let logLevelDrop = null;
 const plgChoiceDrop = new Map();   // 挂载元素 → choice 类插件设置的下拉实例
 
@@ -37,6 +58,8 @@ function mediaCacheRows(mc) {
 async function loadOverview() {
   const box = el('s-overview');
   try {
+    // 审计 E2：DPAPI/明文 JSON 标签按服务端系统判定，不再看浏览器 UA
+    const isWin = await isWinPlatform();
     const o = await fetchJSON('/api/settings/overview');
     const rows = o.outputs.length ? o.outputs.map(x => `
       <div class="ov-row">
@@ -47,7 +70,7 @@ async function loadOverview() {
       : '<div class="empty">还没有解密输出</div>';
     box.innerHTML = `
       <div class="ov-row">
-        <span>密钥库（${/^Win/i.test(navigator.platform || '') ? 'DPAPI 加密' : '明文 JSON 文件'}）</span>
+        <span>密钥库（${isWin ? 'DPAPI 加密' : '明文 JSON 文件'}）</span>
         <span class="dim">${esc(o.keystore.path)}</span>
         <span class="pill pill-green">${o.keystore.count} 条密钥</span>
       </div>
@@ -377,6 +400,17 @@ async function loadPluginSettings() {
 let dsRunning = false;
 let dsStop = null;                 // startJob 的 stop 句柄，destroy 时停掉轮询
 
+/* 审计 E1：darwin 上提取失败 / 0 命中时在结果区追加「60 秒窗口」点破。
+ * 已拍板不做倒计时条（YAGNI）。job.error 是自由文本、无法表达 0 命中，
+ * 失败分支 darwin 一律附加；0 命中走 report.accounts 的 verified==0 精确分支。 */
+function appendMacWindowHint(resBox) {
+  serverSystem().then(sys => {
+    if (sys !== 'darwin' || !resBox || !resBox.isConnected) return;
+    resBox.insertAdjacentHTML('beforeend',
+      '<div class="dim">窗口可能已过：点击「提取并解密」后 60 秒内重新登录微信，重来一次即可</div>');
+  });
+}
+
 function dsBadge(cached, total) {
   if (!total) return '<span class="badge badge-none">无数据</span>';
   if (cached >= total) return `<span class="badge badge-full">缓存 ✓ ${cached}/${total}</span>`;
@@ -441,6 +475,7 @@ async function runExtract(acc, btn) {
           if (job.error) {
             resBox.innerHTML = `<span class="badge badge-none">提取失败：${esc(job.error)}</span>`;
             toast('提取失败：' + job.error, true);
+            appendMacWindowHint(resBox);       // 审计 E1：darwin 失败点破窗口
           } else {
             const accs = (job.report && job.report.accounts) || [];
             const mine = accs.find(a => a.db_dir === acc.db_dir) || accs[0];
@@ -457,6 +492,10 @@ async function runExtract(acc, btn) {
                   `<div class="ds-partial-warn">⚠ ${mine.verified}/${mine.total_salts} 命中，` +
                   `其余库未解密，会话会缺失；在微信中打开对应聊天后点「重新提取」。</div>`;
                 toast(`密钥部分命中 ${mine.verified}/${mine.total_salts}，部分会话会缺失`, true);
+              }
+              // 审计 E1：darwin 0 命中（report 可精确判断）大概率是错过 60 秒窗口
+              if (mine.verified === 0 && (mine.total_salts || 0) > 0) {
+                appendMacWindowHint(resBox);
               }
             } else {
               resBox.innerHTML = '<span class="badge badge-full">完成</span>';
@@ -585,6 +624,14 @@ export async function init() {
   });
 
   bindDsManual();
+  // 审计 E1：darwin 上把「60 秒窗口」提示常驻在「重新提取」入口上方
+  //（windows 不显示）；loadDatasources 刷新不重建本条，此处只插一次
+  serverSystem().then(sys => {
+    const box = el('s-ds-accounts');
+    if (sys !== 'darwin' || !box) return;
+    if (box.previousElementSibling?.classList.contains('g-macos-hint')) return;
+    box.insertAdjacentHTML('beforebegin', SX.macosKeyWindowHint());
+  });
   loadDatasources();
 
   // ── 日志模式 ──────────────────────────────────────────

@@ -36,6 +36,16 @@ def mask_path(value) -> str:
     return text
 
 
+def _system_key() -> str:
+    """机器可读系统标识（审计 E2）：windows / darwin / linux。
+
+    前端平台提示（onboarding 向导 / 设置页）按 /api/settings/env 的
+    info.system 分支，浏览器 UA 只做端点失败时的兜底。取值域封闭，
+    未知平台给 unknown，前端按「非本平台」处理。"""
+    return {"win32": "windows", "darwin": "darwin", "linux": "linux"}.get(
+        sys.platform, "unknown")
+
+
 def _os_display() -> tuple[str, str]:
     """返回 (操作系统, 系统版本) 两个展示用字符串。"""
     system = platform.system() or "unknown"
@@ -102,6 +112,7 @@ def _collect(mask_user: bool) -> dict:
         _slog.detailed("env", f"运行模式探测失败: {type(e).__name__}: {e}")
 
     os_name, os_version = _os_display()
+    info["system"] = _system_key()          # 审计 E2：机器可读，给前端消费
     info["操作系统"] = os_name
     info["系统版本"] = os_version
     info["系统架构"] = platform.machine() or "unknown"
@@ -138,7 +149,10 @@ def format_text(info: dict | None = None, mask_user: bool = True,
     """渲染成可直接粘贴到 issue 的 Markdown 文本块。"""
     info = info if info is not None else collect(mask_user=mask_user, quiet=quiet)
     lines = ["### 环境信息", ""]
-    lines.extend(f"- {key}: {value}" for key, value in info.items())
+    # 审计 E2：system 是给前端消费的机器可读键，粘贴文本由「操作系统」行
+    # 承担展示职责，渲染时跳过避免 issue 文本出现冗余行
+    lines.extend(f"- {key}: {value}" for key, value in info.items()
+                 if key != "system")
     return "\n".join(lines)
 
 

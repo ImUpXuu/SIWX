@@ -273,15 +273,33 @@ async function addManualPath() {
   }
 }
 
+/* ── 平台判定（审计 E2）：以服务端 /api/settings/env 的 info.system
+ * （windows/darwin/linux）为准，浏览器 UA 只在端点失败时兜底。
+ * 结果缓存在模块级，向导多次开关不重复请求。 */
+let _systemCache = null;
+function serverSystem() {
+  if (_systemCache) return Promise.resolve(_systemCache);
+  return fetchJSON('/api/settings/env')
+    .then(d => {
+      const s = (d.info && d.info.system) || '';
+      _systemCache = ['windows', 'darwin', 'linux'].includes(s) ? s : '';
+      return _systemCache;
+    })
+    .catch(() => '');
+}
+function isMacPlatform() {
+  return serverSystem().then(sys => sys
+    ? sys === 'darwin'
+    : (navigator.platform === 'MacIntel' || String(navigator.platform).includes('Mac')));
+}
+
 /* ── 屏 3：提取并解密 ────────────────────────────────────────── */
 function showExtract() {
   state.screen = 'extract';
   state.offlineConfirmed = false;
   renderHead();
-  const isMac = navigator.platform === 'MacIntel' || navigator.platform.includes('Mac');
   body.innerHTML = `
     <h2 class="g-title">提取密钥并解密</h2>
-    ${isMac ? '<div class="g-macos-hint">macOS 提示：密钥在微信<b>登录期间</b>抓取——若密钥未缓存，请点击「提取并解密」后 <b>60 秒内重新登录微信</b>（完全退出再登录），已登录跑着的微信不会再触发。</div>' : ''}
     <p class="dim g-desc" id="ob-extract-hint"></p>
     <div id="ob-wxwarn" class="ob-warn" hidden>
       <b>未检测到微信进程。</b>提取密钥需要微信正在运行并已登录；也可离线提取（仅使用已缓存的密钥）。
@@ -298,6 +316,15 @@ function showExtract() {
     <div id="ob-progress" class="progress hidden"><div class="bar"></div></div>
     <div id="ob-log" class="console hidden"></div>
     <div id="ob-result" class="g3-res"></div>`;
+  // 审计 E1/E2：mac 提示文案单一事实源在 SX.macosKeyWindowHint()，平台判定
+  // 读服务端（异步插入，不阻塞本屏渲染）；切屏/关闭后放弃（screen 复查）
+  isMacPlatform().then(mac => {
+    if (!mac || !body || state.screen !== 'extract') return;
+    const h2 = body.querySelector('.g-title');
+    if (h2 && !body.querySelector('.g-macos-hint')) {
+      h2.insertAdjacentHTML('afterend', SX.macosKeyWindowHint());
+    }
+  });
   const hint = body.querySelector('#ob-extract-hint');
   hint.textContent = state.account
     ? `对 ${state.account.wxid} 一键提取密钥并解密${state.account.keys_cached ? `（${state.account.keys_cached}/${state.account.total_salts} 已缓存）` : ''}。请保持微信在线；已有缓存则秒回。`

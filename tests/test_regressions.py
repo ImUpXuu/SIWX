@@ -1818,6 +1818,24 @@ class TestEnvInfo(unittest.TestCase):
         for key, value in info.items():
             self.assertIsInstance(value, str, f"{key} 不是字符串")
 
+    def test_collect_has_machine_readable_system_key(self):
+        # 审计 E2：前端平台判定改读服务端（/api/settings/env → info.system），
+        # 不再看 navigator.platform；取值域必须封闭，前端按成员判断
+        from siwx import env_info
+
+        info = env_info.collect(quiet=True)
+        self.assertIn("system", info)
+        self.assertIn(info["system"], ("windows", "darwin", "linux", "unknown"))
+
+    def test_format_text_skips_machine_readable_system(self):
+        # 审计 E2：system 只给前端消费，issue 粘贴文本由「操作系统」行承担，
+        # format_text 跳过该键避免冗余
+        from siwx import env_info
+
+        text = env_info.format_text(quiet=True)
+        self.assertNotIn("system:", text)
+        self.assertIn("- 操作系统: ", text)
+
     def test_mask_path_hides_username_on_all_platforms(self):
         from siwx.env_info import mask_path
 

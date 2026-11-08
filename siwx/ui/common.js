@@ -3,7 +3,7 @@
   /* 静态资源缓存戳（页面模块动态 import widgets.js 也共用它）。改了 ui/ 下的
      js/css 就 +1，并同步 siwx/ui/index.html 的四处 ?v=（tests/test_version_sync.py
      断言两者一致）。 */
-  const UI_VERSION = '2026110801';
+  const UI_VERSION = '2026110802';
 
   function esc(s) {
     const d = document.createElement('div');
@@ -294,6 +294,13 @@
     }, 2400);
   }
 
+  /* ── macOS 密钥 60 秒窗口提示（审计 E1：文案单一事实源）────────
+   * 首启向导与设置页「重新提取」入口共用同一段提示；样式为
+   * .g-macos-hint（app.css）。平台判定走服务端（审计 E2），调用方负责。 */
+  function macosKeyWindowHint() {
+    return '<div class="g-macos-hint">macOS 提示：密钥在微信<b>登录期间</b>抓取——若密钥未缓存，请点击「提取并解密」后 <b>60 秒内重新登录微信</b>（完全退出再登录），已登录跑着的微信不会再触发。</div>';
+  }
+
   /* ── 全局账号（状态本体在 app.js，这里做惰性转发）──────────────
    * 页面用法：init 时 const account = SX.getAccount()；账号变化由壳层
    * 统一重载页面，页面内不需要订阅事件。 */
@@ -304,6 +311,7 @@
   window.SX = { esc, timeStr, fmtTs, fmtDate, fmtListTs, fetchJSON, startJob, renderLog, go,
                 setupDone, setSetupDone, imgFallback, openPath,
                 renderNodes, copyText, toast, getAccount, listAccounts, setAccount,
+                macosKeyWindowHint,
                 /* 静态资源缓存戳：页面模块动态 import 时拼 ?v= 用 */
                 uiVersion: UI_VERSION,
                 /* 朋友圈卡片等页面级链接也要过同一份 scheme 白名单（P2-1） */
