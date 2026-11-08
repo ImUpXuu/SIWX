@@ -10,9 +10,7 @@
  */
 (function () {
   const PAGES_BUILTIN = ['chat', 'sns', 'stats', 'export', 'backup', 'mcp', 'logs', 'settings'];
-  // 静态资源缓存戳（同时作为页面模块的 ?v=）。改了 ui/ 下的 js/css 就 +1，
-  // 并同步 siwx/ui/index.html 的 /common.js?v= 与 /app.js?v=（tests/test_version_sync.py 断言两者一致）。
-  const UI_VERSION = '2026102404';
+  // 静态资源缓存戳统一取 SX.uiVersion（定义在 common.js，改戳只动那一处）。
   // 免责声明条款版本：条款有实质更新时改此值，控制台会要求重新确认
   const DISCLAIMER_VERSION = '20260925';
 
@@ -35,7 +33,7 @@
   }
 
   function ensureCss(href) {
-    const key = `${href}?v=${UI_VERSION}`;
+    const key = `${href}?v=${SX.uiVersion}`;
     if (loadedCss[key]) return;
     loadedCss[key] = true;
     const link = document.createElement('link');
@@ -441,7 +439,7 @@
     overlayOpen = true;
     (async () => {
       try {
-        if (!onboardingMod) onboardingMod = await import(`/onboarding.js?v=${UI_VERSION}`);
+        if (!onboardingMod) onboardingMod = await import(`/onboarding.js?v=${SX.uiVersion}`);
         onboardingMod.open({
           mode,
           completable: !done,              // 跳过后续跑：完成提取即视为完成配置
@@ -612,7 +610,7 @@
     async function loadBody() {
       body.textContent = '加载中…';
       try {
-        const r = await fetch(`/pages/disclaimer.html?v=${UI_VERSION}`);
+        const r = await fetch(`/pages/disclaimer.html?v=${SX.uiVersion}`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         body.innerHTML = await r.text();
         if (accept) accept.disabled = false;

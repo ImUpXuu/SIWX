@@ -4,8 +4,9 @@
  * 弹出的系统面板也无法跟随主题。这里用纯 DOM 自绘替代，样式集中在
  * app.css 的「自绘组件」段，颜色全部走 CSS 变量，深浅主题自动适配。
  *
- * 页面用法（ESM）：
- *   import { createDropdown, createDatePicker, openMenu } from '/widgets.js?v=xxx';
+ * 页面用法（ESM；静态 import 语法插不了模板串，用动态 import 带缓存戳）：
+ *   const { createDropdown, createDatePicker, openMenu } =
+ *     await import(`/widgets.js?v=${SX.uiVersion}`);
  *   const dd = createDropdown({ options, value, onChange, label });
  *   mount.replaceChildren(dd.el);   dd.value = 'x';  dd.options = [...];
  */

@@ -9,7 +9,8 @@
  *   - 下拉/菜单用 widgets.js 的自绘控件（sx-dd 包装组件桥接 Vue 状态，
  *     「···」操作菜单走 openMenu），不再混用原生 select 与手写菜单。
  */
-import { createDropdown, openMenu } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDropdown, openMenu } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { fetchJSON, copyText, fmtTs, fmtDate, safeUrl } = window.SX;
 const pad = n => String(n).padStart(2, '0');

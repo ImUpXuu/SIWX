@@ -1,5 +1,10 @@
 /* stories-in-wx 共享工具（window.SX）—— 页面模块通过它复用，不直接碰 DOM 全局 */
 (function () {
+  /* 静态资源缓存戳（页面模块动态 import widgets.js 也共用它）。改了 ui/ 下的
+     js/css 就 +1，并同步 siwx/ui/index.html 的四处 ?v=（tests/test_version_sync.py
+     断言两者一致）。 */
+  const UI_VERSION = '2026110801';
+
   function esc(s) {
     const d = document.createElement('div');
     d.textContent = s == null ? '' : String(s);
@@ -299,6 +304,8 @@
   window.SX = { esc, timeStr, fmtTs, fmtDate, fmtListTs, fetchJSON, startJob, renderLog, go,
                 setupDone, setSetupDone, imgFallback, openPath,
                 renderNodes, copyText, toast, getAccount, listAccounts, setAccount,
+                /* 静态资源缓存戳：页面模块动态 import 时拼 ?v= 用 */
+                uiVersion: UI_VERSION,
                 /* 朋友圈卡片等页面级链接也要过同一份 scheme 白名单（P2-1） */
                 safeUrl };
 })();

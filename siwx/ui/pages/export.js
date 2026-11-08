@@ -4,7 +4,8 @@
    排除体系三层叠加：正则（按账号持久化）→ 一键排除公众号（按账号持久化）
    → 名单弹窗里的手动勾选覆盖（正则/公众号开关判定后的逐人改判，同样持久化），
    手动勾选优先级最高，且只在与默认判定不同时才落盘。 */
-import { createDropdown, createDatePicker } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDropdown, createDatePicker } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fetchJSON, fmtListTs, timeStr, toast, getAccount, setAccount, go, copyText } = window.SX;
 

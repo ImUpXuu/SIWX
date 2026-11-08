@@ -83,7 +83,7 @@ def _finish(c):
     try:
         c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     except sqlite3.Error:
-        pass
+        pass  # checkpoint 失败只影响下次打开速度，照常关闭
     c.close()
 
 
@@ -228,7 +228,7 @@ def _display_names(payload: Path, acc_dir: Path) -> dict:
             finally:
                 c.close()
         except sqlite3.Error:
-            pass
+            pass  # 读不到展示名就留在原 username 兜底，不阻断恢复
 
     load(payload / "contact" / "contact.db",
          "SELECT username, remark, nick_name FROM contact",
@@ -278,7 +278,7 @@ def _table_sid_stats(conn, table) -> tuple:
             else:
                 zero += 1
     except sqlite3.Error:
-        pass
+        pass  # 表读不动按 0 行计，对账不受阻
     return sids, rows, zero
 
 
@@ -370,7 +370,7 @@ def analyze(stage: dict, out_root: Path = None) -> dict:
                 c1.close()
                 c2.close()
             except sqlite3.Error:
-                pass
+                pass  # 增量计数失败只归零展示，不阻断合并本身
         pc = payload / "contact" / "contact.db"
         tc = acc_dir / "contact" / "contact.db"
         if pc.is_file() and tc.is_file():
@@ -384,7 +384,7 @@ def analyze(stage: dict, out_root: Path = None) -> dict:
                 c1.close()
                 c2.close()
             except sqlite3.Error:
-                pass
+                pass  # 增量计数失败只归零展示，不阻断合并本身
 
     return {
         "stage_id": stage["id"],
@@ -454,14 +454,14 @@ def _merge_session(payload: Path, acc_dir: Path, backup_dir: Path,
                 dst.execute("INSERT OR IGNORE INTO Name2Id(user_name) VALUES(?)",
                             (u,))
             except sqlite3.Error:
-                pass
+                pass  # 映射写入失败不断行：该会话行照常插入
             n += 1
         dst.execute("COMMIT")
     except Exception:
         try:
             dst.execute("ROLLBACK")
         except sqlite3.Error:
-            pass
+            pass  # 回滚失败不再添乱：原异常照常上抛
         raise
     finally:
         src.close()
@@ -547,7 +547,7 @@ def _merge_contact(payload: Path, acc_dir: Path, backup_dir: Path,
         try:
             dst.execute("ROLLBACK")
         except sqlite3.Error:
-            pass
+            pass  # 回滚失败不再添乱：原异常照常上抛
         raise
     finally:
         src.close()
@@ -616,7 +616,7 @@ def apply(stage: dict, out_root: Path = None, log=print,
             try:
                 _clone_ddl(sc0, "Name2Id", rd)
             except (ValueError, sqlite3.OperationalError):
-                pass
+                pass  # 基底已存在/不可克隆时跳过，后续写入有 OR IGNORE 兜底
             finally:
                 sc0.close()
 
@@ -818,7 +818,7 @@ def _merge_rows_into_plain(plain: Path, tbl: str, rows, pack_senders,
         try:
             c.execute("ROLLBACK")
         except sqlite3.Error:
-            pass
+            pass  # 回滚失败不再添乱：原异常照常上抛
         raise
     finally:
         _finish(c)

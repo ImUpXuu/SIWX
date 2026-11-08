@@ -60,17 +60,19 @@ class TestDocVersionSync(unittest.TestCase):
 
 
 class TestUiVersionSync(unittest.TestCase):
-    """app.js 的 UI_VERSION 必须等于 index.html 里所有 js 的 ?v=。"""
+    """common.js 的 UI_VERSION 必须等于 index.html 里所有资源的 ?v=。"""
 
     @staticmethod
     def _app_ui_version():
-        text = (ROOT / "siwx" / "ui" / "app.js").read_text(encoding="utf-8")
+        # UI_VERSION 已从 app.js 收敛到 common.js（2026-11-08），页面模块经
+        # SX.uiVersion 取用；取值方式沿用旧的字面量正则，只换读的文件。
+        text = (ROOT / "siwx" / "ui" / "common.js").read_text(encoding="utf-8")
         m = re.search(r"UI_VERSION\s*=\s*['\"]([^'\"]+)['\"]", text)
         return m.group(1) if m else None
 
     def test_ui_version_declared(self):
         self.assertIsNotNone(self._app_ui_version(),
-                             "siwx/ui/app.js 未找到 UI_VERSION 字面量")
+                             "siwx/ui/common.js 未找到 UI_VERSION 字面量")
 
     def test_index_html_script_versions_match_ui_version(self):
         ui_version = self._app_ui_version()
@@ -83,7 +85,27 @@ class TestUiVersionSync(unittest.TestCase):
             "index.html 应至少包含 /common.js?v= 与 /app.js?v= 两处版本串，实际: %r" % pairs)
         self.assertEqual(
             set(pairs), {ui_version},
-            "index.html 的 ?v= (%r) 与 app.js 的 UI_VERSION=%s 不一致" % (pairs, ui_version))
+            "index.html 的 ?v= (%r) 与 common.js 的 UI_VERSION=%s 不一致" % (pairs, ui_version))
+
+    def test_ui_tree_numeric_stamps_all_match_ui_version(self):
+        """siwx/ui/**（含 vendor）里所有写死的 ?v=<纯数字> 必须等于 UI_VERSION。
+
+        模板串形式的动态戳（${SX.uiVersion} / ${Date.now()}）与注释示例
+        （?v=xxx）天然不含 6 位以上纯数字，不会被本正则命中。
+        """
+        ui_version = self._app_ui_version()
+        self.assertIsNotNone(ui_version)
+
+        stamps = set()
+        for p in (ROOT / "siwx" / "ui").rglob("*"):
+            if not p.is_file() or p.suffix not in (".js", ".html", ".css"):
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+            stamps.update(re.findall(r"\?v=([0-9]{6,})", text))
+        self.assertEqual(
+            stamps, {ui_version},
+            "siwx/ui 下存在与 UI_VERSION=%s 不一致的纯数字缓存戳: %r"
+            % (ui_version, stamps - {ui_version}))
 
     def test_app_js_served_without_query_in_html(self):
         """防止有人把带 ?v= 的写法改回裸引用（裸引用会绕过缓存戳）。"""

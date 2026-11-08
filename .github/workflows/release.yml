@@ -14,7 +14,7 @@ jobs:
   # 测试闸门：旧配置里 CI 根本没有测试 job，任何 tag 都能在红测试上切出来；
   # 打包/发布/回写 version.json 全部 needs 本 job，测试不过就打不出包。
   test:
-    # 覆盖声明的最低版本（3.10）与 macOS：旧配置只有 Windows + 3.12，
+    # 覆盖声明的最低版本（3.10）、Linux 与 macOS：旧配置只有 Windows + 3.12，
     # 3.10 专有语法/标准库差异和 macOS 路径/编码差异都测不到。
     # fail-fast=false：一个平台红了也要看到其余平台的结果。
     runs-on: ${{ matrix.os }}
@@ -22,6 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-latest
+            python-version: "3.12"
           - os: windows-latest
             python-version: "3.12"
           - os: windows-latest
@@ -76,6 +78,11 @@ jobs:
               echo "event=$EVENT 无固定 diff 范围，跳过隐私红线扫描"
               ;;
           esac
+      # 静默 except 门禁（只依赖 stdlib + ast，装依赖前快速失败）：
+      # except: pass 无原因注释的存量按文件钉在脚本 BASELINE 里，基线只许下降。
+      - name: 静默 except 门禁（不许新增）
+        shell: bash
+        run: python scripts/check_silent_excepts.py
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip

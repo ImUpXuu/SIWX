@@ -263,7 +263,7 @@ def _aes_gcm_key_tries(aes_key: str):
         try:
             tries.append(bytes.fromhex(hexs[:32]))
         except ValueError:
-            pass
+            pass  # 非偶数长度等非法 hex：跳过该候选，后面还有纯文本候选
         tries.append(hexs[:32].encode())
     if len(aes_key) >= 16:
         tries.append(aes_key.encode()[:16])
@@ -274,7 +274,7 @@ def _aes_gcm_key_tries(aes_key: str):
         if len(b) >= 16:
             tries.append(b[:16])
     except Exception:
-        pass
+        pass  # 不是合法 base64：跳过该候选形态，密钥尝试列表照常返回
     # 去重保序
     seen, out = set(), []
     for k in tries:
@@ -311,7 +311,7 @@ def decrypt_emoji_aes(enc: bytes, aes_key: str) -> bytes | None:
                 if detect_mime(d)[0]:
                     return d
             except Exception:
-                pass
+                pass  # 两种解压都失败：按未压缩原文返回
         return pt
 
     keys = _aes_gcm_key_tries(aes_key)
@@ -347,7 +347,7 @@ def _atomic_write(path: Path, data: bytes) -> bool:
         try:
             tmp.unlink(missing_ok=True)
         except Exception:
-            pass
+            pass  # 临时文件清理失败不追：写盘失败已按 False 返回
         return False
 
 

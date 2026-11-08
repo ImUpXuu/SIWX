@@ -88,7 +88,7 @@ def stop_wechat(confirm_kill, log=print, grace_timeout=20) -> dict:
             try:
                 os.kill(pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
-                pass
+                pass  # 进程已自行退出/无权限杀：交给下面 alive() 复核兜底
 
     def alive():
         return [p for p in pids if psutil.pid_exists(p)]
@@ -109,7 +109,7 @@ def stop_wechat(confirm_kill, log=print, grace_timeout=20) -> dict:
                     try:
                         os.kill(pid, signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
-                        pass
+                        pass  # 进程已自行退出/无权限杀：结果由 alive() 复核兜底
             t1 = time.time()
             while alive() and time.time() - t1 < 5:
                 time.sleep(0.3)
@@ -253,7 +253,7 @@ def build_selective_plain(msg_shards, session_db, contact_db, chats,
             for u, s in c.execute("SELECT user_name, is_session FROM Name2Id"):
                 _sender_meta.setdefault(u, s)
         except sqlite3.Error:
-            pass
+            pass  # 分片缺 Name2Id 表就跳过该来源，发送者元数据允许缺省
         finally:
             c.close()
 
@@ -282,7 +282,7 @@ def build_selective_plain(msg_shards, session_db, contact_db, chats,
                     try:
                         _clone_ddl(sc, tbl, om)  # 首个分片建表+索引，后续同表已存在则跳过
                     except sqlite3.OperationalError:
-                        pass
+                        pass  # 目标库已有同表（后续分片）：直接续写
                     where, params = _filter_sql(types, start, end)
                     shard_cache = {}
                     for row in sc.execute(
@@ -323,7 +323,7 @@ def build_selective_plain(msg_shards, session_db, contact_db, chats,
         try:
             om.execute("ROLLBACK")
         except sqlite3.Error:
-            pass
+            pass  # 回滚失败不再添乱：原异常照常上抛
         raise
     finally:
         om.close()
@@ -369,7 +369,7 @@ def build_selective_plain(msg_shards, session_db, contact_db, chats,
                 try:
                     _clone_ddl(src, t, oc)
                 except (ValueError, sqlite3.Error):
-                    pass
+                    pass  # 源库没这张表 / 目标库已存在：跳过建表继续拷贝
 
             def copy_where(table, where, params):
                 try:

@@ -1,5 +1,6 @@
 /* 设置页 —— 版本与更新 / 数据源管理 / 缓存总览 / 清除 / 隐私与免责声明 */
-import { createDropdown } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDropdown } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fetchJSON, copyText, toast, startJob, renderLog, fmtTs } = window.SX;
 

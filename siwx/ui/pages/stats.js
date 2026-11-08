@@ -1,5 +1,6 @@
 /* 聊天统计页 —— 账号来自全局账号卡（SX.getAccount），本页不再自选 */
-import { createDropdown, createDatePicker } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDropdown, createDatePicker } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fmtDate, fetchJSON, getAccount, go, toast } = window.SX;
 

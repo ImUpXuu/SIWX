@@ -34,3 +34,6 @@ siwx-issues-report.md
 node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
+
+# ZCode 会话元数据（本地，不入库）
+.zcode/

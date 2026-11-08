@@ -4101,11 +4101,11 @@ class TestChatMessageFilter(TempRootCase):
         self.assertIn('data-kind="image"', html_)
         self.assertIn('id="c-filter"', html_)
         # 缓存指纹必须刷新，否则升级后浏览器仍用旧 UI（本地指纹线，非上游值）。
-        # 不硬编码具体串：从 app.js 读取当前 UI_VERSION，再校验 index.html
+        # 不硬编码具体串：从 common.js 读取当前 UI_VERSION，再校验 index.html
         # 的引用与之一致（指纹本身由 tests/test_version_sync.py 统一钉住）。
-        appjs = (ROOT / "siwx" / "ui" / "app.js").read_text(encoding="utf-8")
-        m = re.search(r"UI_VERSION\s*=\s*'([^']+)'", appjs)
-        self.assertIsNotNone(m, "app.js 缺少 UI_VERSION")
+        commonjs = (ROOT / "siwx" / "ui" / "common.js").read_text(encoding="utf-8")
+        m = re.search(r"UI_VERSION\s*=\s*'([^']+)'", commonjs)
+        self.assertIsNotNone(m, "common.js 缺少 UI_VERSION")
         ver = m.group(1)
         index = (ROOT / "siwx" / "ui" / "index.html").read_text(encoding="utf-8")
         self.assertIn(f"/app.js?v={ver}", index)
