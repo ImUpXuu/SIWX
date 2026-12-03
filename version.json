@@ -1,7 +1,7 @@
 {
   "version": "5.4.0",
-  "date": "2026-12-03 22:04:33",
-  "notes": "# v5.4.0 微信 4.2 适配与视频副本修复\n\n> 无破坏性变更，无需迁移。新增微信 4.2 的密钥提取适配（Windows / macOS）。\n\n## 微信 4.2 适配\n\n- **Windows**：配置掩码与布局漂移适配——配置 blob 上限 1KB→8KB、config 对象按候选偏移读取（0x88/0x80/0x90/0x78/0x98）、掩码求解改为逐 blob 递进（已知明文 crib / x'' 字面量 / ASCII 打分）、候选提取接受裸 hex 长串；全部失败时输出不含密钥的形态诊断（issue #49）\n- **macOS**：登录页诱饵 KDF 不再「首中即停」——收集全部 32 字节候选、逐个 PBKDF2(256000) + page-1 HMAC 验真，断点窗口 30s→150s（issue #48 / PR #50）\n\n## 修复\n\n- 视频附件导出取副本与网页预览统一：合并多数据根、同 md5 取最大，避免半成品/残留顶掉完整文件（issue #51）\n\n## 文档\n\n- KNOWN_LIMITATIONS 补充「视频通常只有本地压缩版」的数据边界\n- docs/README 版本号漂移修正\n\n## 验证\n\n- 全量测试 902 通过 / 9 跳过（含 12 条新增回归）\n- macOS 4.2 真机 34/34（PR #50）\n\n## 贡献者\n\n- @autoxxx：macOS 微信 4.2 诱饵 KDF 定位与修复\n- @noobakong：聊天 zstd 解压并发崩溃修复\n- @ShunKun：朋友圈小黄脸表情渲染、实况视频按需解密\n",
+  "date": "2026-12-03 14:17:54",
+  "notes": "# v5.4.0 微信 4.2 适配与视频副本修复\n\n> 无破坏性变更，无需迁移。新增微信 4.2 的密钥提取适配（Windows / macOS）。\n\n## 微信 4.2 适配\n\n- **Windows**：配置掩码与布局漂移适配——配置 blob 上限 1KB→8KB、config 对象按候选偏移读取（0x88/0x80/0x90/0x78/0x98）、掩码求解改为逐 blob 递进（已知明文 crib / x'' 字面量 / ASCII 打分）、候选提取接受裸 hex 长串；全部失败时输出不含密钥的形态诊断（issue #49）\n- **macOS**：登录页诱饵 KDF 不再「首中即停」——收集全部 32 字节候选、逐个 PBKDF2(256000) + page-1 HMAC 验真，断点窗口 30s→150s（issue #48 / PR #50）\n\n## 修复\n\n- 视频附件导出取副本与网页预览统一：合并多数据根、同 md5 取最大，避免半成品/残留顶掉完整文件（issue #51）\n\n## 文档\n\n- KNOWN_LIMITATIONS 补充「视频通常只有本地压缩版」的数据边界\n- docs/README 版本号漂移修正\n\n## 验证\n\n- 全量测试 902 通过 / 9 跳过（含 12 条新增回归）\n- macOS 4.2 真机 34/34（PR #50）\n\n## 贡献者\n\n- @autoxxx：macOS 微信 4.2 诱饵 KDF 定位与修复\n- @noobakong：聊天 zstd 解压并发崩溃修复\n- @ShunKun：朋友圈小黄脸表情渲染、实况视频按需解密",
   "assets": {
     "windows": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/stories-in-wx-v5.4.0-windows-x64.exe",
     "macos_dmg": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/stories-in-wx-v5.4.0-macos.dmg"
