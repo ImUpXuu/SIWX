@@ -119,35 +119,37 @@ def extract(ctx) -> int:
         if len(key_map) >= len(page1_by_salt):
             break
         log(f"[macos_lldb] PID={pid}: 开始 LLDB 断点捕获...")
-        passphrase = _capture_passphrase_via_lldb(pid, log, dbg)
-        if not passphrase:
+        candidates = _capture_passphrase_via_lldb(pid, log, dbg)
+        if not candidates:
             log(f"[macos_lldb] PID={pid}: 未捕获到 passphrase")
             continue
-        log(f"[macos_lldb] PID={pid}: 捕获到 passphrase ({len(passphrase)} hex chars)")
+        log(f"[macos_lldb] PID={pid}: 捕获 {len(candidates)} 个 passphrase 候选，逐个验证")
 
-        # 用 passphrase 派生每个数据库的密钥
+        # 本地补丁：4.2.0 登录页有诱饵 KDF，逐候选试，命中即停
         derived = 0
-        for salt_hex, page1 in page1_by_salt.items():
-            if salt_hex in key_map:
-                continue
-            salt_bytes = bytes.fromhex(salt_hex)
-            dk = hashlib.pbkdf2_hmac(
-                PBKDF2_DIGEST,
-                bytes.fromhex(passphrase),
-                salt_bytes,
-                PBKDF2_ITERATIONS,
-                dklen=PBKDF2_DKLEN,
-            )
-            if verify_enc_key(dk, page1):
-                key_hex = dk.hex()
-                log(f"  [macos_lldb] salt={salt_hex[:16]}... 已验证 (key={key_hex[:8]}...)")
-                key_map[salt_hex] = key_hex
-                attrib[salt_hex] = "macos_lldb"
-                derived += 1
-            else:
-                # 审计 §3.4:87：passphrase 抓到但该 salt 派生 HMAC 未命中
-                dbg(f"[macos_lldb] salt={salt_hex[:16]}... 派生 HMAC 未命中")
-            if len(key_map) >= len(page1_by_salt):
+        for passphrase in candidates:
+            for salt_hex, page1 in page1_by_salt.items():
+                if salt_hex in key_map:
+                    continue
+                salt_bytes = bytes.fromhex(salt_hex)
+                dk = hashlib.pbkdf2_hmac(
+                    PBKDF2_DIGEST,
+                    bytes.fromhex(passphrase),
+                    salt_bytes,
+                    PBKDF2_ITERATIONS,
+                    dklen=PBKDF2_DKLEN,
+                )
+                if verify_enc_key(dk, page1):
+                    key_hex = dk.hex()
+                    log(f"  [macos_lldb] salt={salt_hex[:16]}... 已验证 (key={key_hex[:8]}...)")
+                    key_map[salt_hex] = key_hex
+                    attrib[salt_hex] = "macos_lldb"
+                    derived += 1
+                else:
+                    dbg(f"[macos_lldb] salt={salt_hex[:16]}... 派生 HMAC 未命中")
+                if len(key_map) >= len(page1_by_salt):
+                    break
+            if derived:
                 break
         log(f"[macos_lldb] PID={pid}: 派生 {derived} 个密钥")
 
@@ -261,7 +263,7 @@ def _main():
     listener = debugger.GetListener()
     process.Continue()
 
-    deadline = time.time() + 30
+    deadline = time.time() + 150
     found = False
     dead = False
     hits = 0
@@ -304,18 +306,15 @@ def _main():
                 if rounds is not None:
                     rounds &= 0xFFFFFFFF
                 if plen == 32 and pw:
-                    # P1-4：命中条件从 rounds==256000 放宽到 plen==32——
-                    # KDF 参数随版本变化的概率远高于 passwordLen 变化；
-                    # rounds 不符仍捕获，由本地 PBKDF2 + HMAC 验证兜底，
-                    # 同时把实际 rounds 记进日志便于按版本适配。
-                    if rounds is not None and rounds != 256000:
-                        print(f"HIT:cc KDF rounds={{rounds}} 与内置 256000 不符，"
-                              f"仍捕获 passphrase 供验证")
+                    # 本地补丁(WeChat 4.2.0)：登录界面有 rounds!=256000 的
+                    # 诱饵 KDF，首中即停会抓错。收集全部候选，仅 256000 收尾。
                     data = process.ReadMemory(pw, 32, error)
                     if not error.Fail() and len(data) == 32:
                         print(f"OK:{{data.hex()}}")
-                        found = True
-                        break
+                        if rounds == 256000:
+                            found = True
+                            break
+                        print(f"HIT:cc rounds={{rounds}} 候选已记录，继续等 256000")
                 else:
                     cc_other += 1
                     if cc_other <= 8:
@@ -349,8 +348,7 @@ def _main():
                 data = process.ReadMemory(pKey_val, 32, error)
                 if not error.Fail() and len(data) == 32:
                     print(f"OK:{{data.hex()}}")
-                    found = True
-                    break
+                    # 本地补丁：登录页辅助库也会以 32B key 调用，只记录
             else:
                 print(f"HIT:v2={{is_v2}} pk={{pKey_val}} nk={{nKey_val}} hits={{hits}}")
         if found:
@@ -412,6 +410,7 @@ def _capture_passphrase_via_lldb(pid: int, log, dbg=None) -> str | None:
     dbg = dbg or log
     script = _build_lldb_script(pid)
     script_path = None
+    candidates = []
 
     try:
         with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
@@ -421,13 +420,15 @@ def _capture_passphrase_via_lldb(pid: int, log, dbg=None) -> str | None:
         result = subprocess.run(
             _lldb_cmd_prefix(log)
             + ["lldb", "-b", "-O", f"command script import {script_path}"],
-            capture_output=True, text=True, timeout=90)
+            capture_output=True, text=True, timeout=180)
 
-        # Parse and log output
+        # Parse and log output（本地补丁：收集全部候选，逐个验证）
         for line in result.stdout.splitlines():
             if line.startswith("OK:"):
-                # OK: 行含 passphrase 明文，直接 return，绝不落日志
-                return line[3:].strip()
+                # OK: 行含 passphrase 明文，只进内存列表，绝不落日志
+                _c = line[3:].strip()
+                if _c and _c not in candidates:
+                    candidates.append(_c)
             elif line.startswith("BP:"):
                 log(f"[macos_lldb] 断点位置数: {line[3:]}")
             elif line.startswith("FAIL:"):
@@ -465,4 +466,4 @@ def _capture_passphrase_via_lldb(pid: int, log, dbg=None) -> str | None:
             except OSError:
                 pass
 
-    return None
+    return candidates or None
