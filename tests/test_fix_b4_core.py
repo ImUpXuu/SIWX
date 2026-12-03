@@ -10,6 +10,7 @@ MMKV 文件格式与 winproc 原语都只有 mock 或零用例——主链路坏
 """
 import ctypes
 import hashlib
+import hmac
 import json
 import os
 import struct
@@ -300,8 +301,147 @@ class TestConfigCipherPure(unittest.TestCase):
         self.assertGreaterEqual(printable / len(decoded), 0.9)
 
 
-# ── 5. MMKV 真实文件格式（AES-GCM，非 mock）─────────────────────
+# ── 4b. issue #49：Windows 微信 4.2 掩码/布局漂移适配 ─────────────
+# 4.1.x 内置掩码在 4.2.0.53 上未命中，且旧兜底只看 blobs[0]、blob 上限 1KB。
+# 这里用真实 page-1 HMAC（非 mock）钉住新的恢复路径确实能取回 key。
 
+def _make_page1(enc_key: bytes, salt: bytes) -> bytes:
+    """按 sqlcipher.verify_enc_key 的算法造一条可验证的 page1。
+
+    与真实库同构：前 16B 为 salt，末 64B 为 HMAC-SHA512(mac_key, 页内容, 页码 1)。
+    """
+    from siwx import sqlcipher
+    page = bytearray(4096)
+    page[0:16] = salt
+    for i in range(16, 4096):
+        page[i] = (i * 7 + 11) & 0xFF
+    mac_key = sqlcipher._mac_key(enc_key, salt)
+    hmac_data = bytes(page[16:4096 - 80 + 16])
+    hm = hmac.new(mac_key, hmac_data, hashlib.sha512)
+    hm.update(struct.pack("<I", 1))
+    page[4096 - 64:] = hm.digest()
+    return bytes(page)
+
+
+@unittest.skipUnless(sys.platform == "win32", "config_cipher 仅 Windows 策略链加载")
+class TestConfigCipherMaskRecovery(unittest.TestCase):
+    """issue #49：4.2 掩码/包裹形态漂移时仍能恢复 key（HMAC 终裁）。"""
+
+    SALT = bytes(range(16))
+    ENC_KEY = bytes((i * 7 + 3) & 0xFF for i in range(32))
+    CUSTOM_MASK = bytes((i * 29 + 11) % 256 for i in range(32))
+
+    def setUp(self):
+        from siwx.strategies import config_cipher as cc
+        from siwx.sqlcipher import verify_enc_key
+        self.cc = cc
+        self.verify = verify_enc_key
+        self.page1 = _make_page1(self.ENC_KEY, self.SALT)
+        # 与内置掩码必须不同，否则测不到"掩码变了"的场景
+        self.assertNotEqual(self.CUSTOM_MASK, cc.CONFIG_XOR_MASK)
+
+    def _check_factory(self, blob):
+        """掩码 → 解码 → 取候选 → 真实 page-1 HMAC 验证。"""
+        hits = []
+
+        def check(mask):
+            decoded = self.cc._xor_repeat(blob, mask)
+            for key_hex, _emb in self.cc._candidates_from_decoded_generic(
+                    decoded, mask):
+                if self.verify(bytes.fromhex(key_hex), self.page1):
+                    hits.append(key_hex)
+                    return True
+            return False
+
+        return check, hits
+
+    def test_blob_upper_bound_raised_for_longer_config(self):
+        self.assertGreaterEqual(self.cc.CONFIG_BLOB_MAX, 4096,
+                                "4.2 配置串可能变长，上限必须放宽")
+
+    def test_known_plaintext_recovers_mask_when_wrapper_changed(self):
+        """包裹形态变了（裸 hex）+ 掩码变了：仍能端到端取回 key。
+
+        这是 issue #49 的最坏组合：内置掩码失效且不再有 x'' 可 crib。
+        已知明文 crib 从稳定 PRAGMA 长句反推掩码，裸 hex 候选由 HMAC 终裁。
+        """
+        plain = (b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;"
+                 b"PRAGMA key=x;" + self.ENC_KEY.hex().encode() + b";")
+        blob = self.cc._xor_repeat(plain, self.CUSTOM_MASK)
+        check, hits = self._check_factory(blob)
+
+        mask, how = self.cc._recover_mask(blob, check)
+
+        self.assertIsNotNone(mask, f"掩码恢复失败（how={how}）")
+        self.assertEqual(how, "known-plaintext")
+        self.assertEqual(mask, self.CUSTOM_MASK)
+        self.assertTrue(hits)
+        self.assertEqual(bytes.fromhex(hits[0]), self.ENC_KEY)
+
+    def test_known_plaintext_recovers_changed_mask(self):
+        """已知明文 crib：无 hex 结构也能从稳定 PRAGMA 长句反推掩码。"""
+        token = b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;"
+        plain = token + b"PRAGMA key=x;" + self.ENC_KEY.hex().encode() + b";"
+        blob = self.cc._xor_repeat(plain, self.CUSTOM_MASK)
+        check, hits = self._check_factory(blob)
+
+        mask = self.cc._known_plaintext_mask(blob, check)
+
+        self.assertIsNotNone(mask)
+        self.assertEqual(mask, self.CUSTOM_MASK)
+        self.assertTrue(hits)
+
+    def test_recover_mask_returns_none_on_garbage(self):
+        """随机内容不得被"恢复"出掩码（避免把噪声当配置）。"""
+        blob = bytes(((i * 97 + 13) % 256) for i in range(200))
+        check, hits = self._check_factory(blob)
+        mask, _how = self.cc._recover_mask(blob, check)
+        self.assertIsNone(mask)
+        self.assertEqual(hits, [])
+
+    def test_candidates_accept_bare_hex_run(self):
+        # 两侧用非 hex 字符（z/_），否则会与 hex 串连成更长的 run
+        decoded = b"zz_" + self.ENC_KEY.hex().encode() + b"_zz"
+        cands = self.cc._candidates_from_decoded_generic(decoded, b"\x00" * 32)
+        self.assertIn((self.ENC_KEY.hex(), None), cands)
+
+    def test_blob_diag_never_leaks_key_material(self):
+        plain = b"PRAGMA kdf_iter=256000;" + self.ENC_KEY.hex().encode() + b";"
+        blob = self.cc._xor_repeat(plain, self.CUSTOM_MASK)
+        diag = self.cc._blob_diag([blob, blob])
+        self.assertIn("blobs=2", diag)
+        self.assertNotIn(self.ENC_KEY.hex(), diag)
+        # 也不得出现明文片段
+        self.assertNotIn("PRAGMA", diag)
+
+    def test_read_blob_tries_next_offset_when_primary_empty(self):
+        """4.2 对象布局漂移：0x88 槽位无效时应继续试邻近偏移。"""
+        blob = b"B" * 1500                      # 同时验证 >1KB 的 blob 被接受
+        data_ptr = 0x300000
+        config_ptr = 0x200000
+
+        def obj_for(off, size):
+            if off != 0x80:
+                return None
+            o = bytearray(0x28)
+            o[0x8:0x10] = struct.pack("<Q", data_ptr)
+            o[0x10:0x18] = struct.pack("<Q", len(blob))
+            return bytes(o)
+
+        def fake_read(_h, addr, size):
+            if addr == data_ptr:
+                return blob
+            for off in self.cc.CONFIG_OBJ_OFFSETS:
+                if addr == config_ptr + off:
+                    return obj_for(off, size)
+            return None
+
+        with mock.patch.object(self.cc.winproc, "read_mem", fake_read):
+            got = self.cc._read_blob(object(), config_ptr)
+        self.assertEqual(got, blob)
+
+
+# ── 5. MMKV 真实文件格式（AES-GCM，非 mock）─────────────────────
 class TestMmkvRealFile(IsolatedRootCase):
     WXID = "wxid_demo_a"
     CODE = 0x2A
