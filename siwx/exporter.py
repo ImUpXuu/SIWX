@@ -611,27 +611,28 @@ def _export_video_media(account, videos, media_map, dest, progress=None):
     md5=...> ↔ 磁盘文件名 <md5>.mp4（docs/media-decryption-principles.md
     实测口径）。文件缺失（微信自动清理旧视频正文）按 skipped 计数留痕，
     不阻塞导出。返回 {"requested", "ok", "skipped"}。
+
+    索引复用 media.video_index：它与网页预览（api_chat.media_video）同口径，
+    合并全部账号数据根、同 md5 取**更大**的文件。旧实现只扫单个根且用
+    setdefault「先到先得」——换盘/迁移残留或中断下载的半成品可能顶掉完整
+    文件，导致同一视频"网页里清楚、导出却糊"（issue #51 反馈的副本问题）。
     """
     stats = {"requested": len(videos), "ok": 0, "skipped": 0}
     if not videos:
         return stats
     dest.mkdir(parents=True, exist_ok=True)
-    root = _account_msg_root(account)
-    index = {}
-    thumb_index = {}
-    if root is not None:
-        video_root = root / "msg" / "video"
-        if video_root.is_dir():
-            # 一次建索引：md5(stem) → 路径。逐条 rglob 在视频量大时是 O(n×m)
-            for f in video_root.rglob("*.mp4"):
-                index.setdefault(f.stem.lower(), f)
-            # 缩略图索引：<md5>_thumb.jpg 与视频同目录，作 HTML 导出的 poster
-            thumb_index = {}
-            for f in video_root.rglob("*_thumb.jpg"):
-                thumb_index.setdefault(f.name[:-10].lower(), f)
+    try:
+        from siwx import media as _media
+        root = _account_msg_root(account)
+        index = _media.video_index(
+            account, extra_roots=(root,) if root is not None else ())
+    except Exception as e:  # noqa: BLE001 索引失败等同全部缺失，不阻塞导出
+        index = {}
+        logger.detailed("export", f"视频索引构建失败: {type(e).__name__}: {e}")
     failures = []
     for i, (md5, local_id, ts) in enumerate(videos):
-        src = index.get((md5 or "").lower())
+        ent = index.get((md5 or "").lower()) or {}
+        src = ent.get("video")
         if src is None:
             stats["skipped"] += 1
             failures.append((md5, local_id, ts,
@@ -648,7 +649,7 @@ def _export_video_media(account, videos, media_map, dest, progress=None):
         stats["ok"] += 1
         media_map[_video_key(md5, local_id, ts)] = f"media/{dst.name}"
         # 海报成对拷贝（可选）：名字与视频本体同前缀，缺了不影响导出
-        tsrc = thumb_index.get((md5 or "").lower()) if root is not None else None
+        tsrc = ent.get("thumb")
         if tsrc is not None:
             tdst = dest / f"video_{i:04d}_{(md5 or 'vid')[:12]}_thumb.jpg"
             try:
