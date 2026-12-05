@@ -45,6 +45,23 @@ Release 页面的 macOS 产物是 `stories-in-wx-v*-macos.dmg`（`version.json` 
 - 本轮**不做自动迁移**（P3-21 决策）：升级不会移动既有 `output/exports/logs`；卸载 `.app` 前请先自行备份或删除这些目录，避免明文聊天库随程序目录残留。
 - `media_key.json` 是明文派生密钥缓存，POSIX 权限已收紧到 0600；Windows 依赖用户目录 ACL（P3-22 决策，见 `THREAT_MODEL.md`）。
 
+## 密钥库加密（macOS Keychain）
+
+macOS 没有 DPAPI 等价物。自本版本起，`keystore.bin` 改为 **Keychain 保管文件密钥 + AES-256-GCM**（格式 `SIWXKEY2`，实现见 `siwx/keystore_macos.py`）：
+
+- 文件密钥（32 字节）存放在登录钥匙串，条目 `service=com.siwx.keystore`，属性 `WhenUnlockedThisDeviceOnly`（**不随 iCloud 同步、不迁移到其他设备**）；
+- 把 `keystore.bin` 拷到别的 Mac 解不开；同机其他用户也解不开；
+- 旧版明文 JSON 会在首次读取时自动迁移为密文；迁移失败会保留明文并写日志；
+- 首次使用会做一次自检（写入/读回/删除临时项）。**钥匙串被锁定、无 GUI 会话、或自检失败时**会回退明文 0600 并在日志里告警——不会让你卡在「读不出密钥库」；
+- 用 `SIWX_KEYCHAIN_DISABLE=1` 可强制关闭加密（排障用）。
+
+注意：
+
+1. **首次/升级后可能弹一次钥匙串授权**——未签名或本地重建的 `.app` 每次签名指纹变化都会重新询问，属于系统行为；
+2. 从源码运行（`python run.py`）时，授权对话框主体显示为 `python`；
+3. **换机/重置钥匙串**后，旧 `keystore.bin` 将无法解密（程序会当作空库），需要重新提取一次密钥；
+4. 需要跨设备携带密钥库时，请使用加密备份包（`.siwxpack`），不要直接拷贝 `keystore.bin`。
+
 ## 使用
 
 ```bash
@@ -76,7 +93,7 @@ python run.py decrypt --db-dir ~/Library/Containers/com.tencent.xinWeChat/Data/D
 |------|---------|-------|
 | 密钥提取方式 | Config.Cipher 内存扫描 | LLDB 断点 + PBKDF2（登录期间抓取） |
 | 进程读取 API | kernel32.dll | Mach VM / LLDB |
-| DPAPI 密钥库 | 支持 | 不支持（用 JSON 文件） |
+| 密钥库静止加密 | DPAPI | Keychain + AES-256-GCM（`SIWXKEY2`） |
 | 自动发现 | 全盘扫描 | 标准路径扫描 |
 
 ## 测试状态

@@ -488,6 +488,8 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
   background: var(--warn-soft); padding: 10px 12px;
 }
 .disc-foot { margin: 14px 0 4px; border-top: 1px dashed var(--line); padding-top: 10px; font-size: 12px; }
+/* 条款版本/生效日期：弱化成小字，避免和正文抢层级 */
+.disc-meta { font-size: 11.5px; color: var(--muted); margin: 12px 0 0; }
 .disc-actions {
   display: flex; justify-content: flex-end; gap: 10px;
   padding: 16px 24px 20px; border-top: 1px solid var(--line-soft);

@@ -83,6 +83,9 @@ ALLOW_HEX64 = {
     "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
     "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 }
+# 公开文档的内容哈希清单（非密钥材料，且每次改条款都会变，无法逐值白名单）：
+# 只对这几个文件豁免 "64 位十六进制密钥" 规则，其余规则照常。
+HEX64_SKIP_FILES = {"legal.json"}
 ALLOW_PATH_USER = {
     "carol", "bob", "xxx", "user", "username", "example", "test", "you",
     "me", "shared", "public", "default", "all users",
@@ -135,6 +138,7 @@ def scan(diff_text: str) -> list[tuple[str, int, str, str]]:
     for path, lineno, line in _iter_added_lines(diff_text):
         if not path or path.endswith(BINARY_EXTS):
             continue
+        base = path.rsplit("/", 1)[-1]
         for name, rx in RULES:
             for m in rx.finditer(line):
                 val = m.group(0)
@@ -145,8 +149,11 @@ def scan(diff_text: str) -> list[tuple[str, int, str, str]]:
                     continue
                 if name == "手机号" and (val in ALLOW_PHONE or _is_all_same(val)):
                     continue
-                if name == "64 位十六进制密钥" and (val in ALLOW_HEX64 or _is_all_same(val)):
-                    continue
+                if name == "64 位十六进制密钥":
+                    if val in ALLOW_HEX64 or _is_all_same(val):
+                        continue
+                    if base in HEX64_SKIP_FILES:
+                        continue
                 if name == "本机用户路径":
                     user = m.group(1).lower()
                     if user in ALLOW_PATH_USER or user.startswith("<"):

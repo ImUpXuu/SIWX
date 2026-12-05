@@ -12,7 +12,7 @@
   const PAGES_BUILTIN = ['chat', 'sns', 'stats', 'export', 'backup', 'mcp', 'logs', 'settings'];
   // 静态资源缓存戳统一取 SX.uiVersion（定义在 common.js，改戳只动那一处）。
   // 免责声明条款版本：条款有实质更新时改此值，控制台会要求重新确认
-  const DISCLAIMER_VERSION = '20260925';
+  const DISCLAIMER_VERSION = '20261205';
 
   let pluginPages = [];            // 服务端已按显示条件过滤
   let current = null;              // { name, mod }
@@ -557,8 +557,17 @@
    * 落后于 DISCLAIMER_VERSION）时，对已配置用户再弹一次本声明要求确认。 */
   let overlayOpen = false;
 
+  const LEGAL_REMOTE_KEY = 'siwx-legal-remote-version';
+
+  /** 生效条款版本：远端下发过的更新优先，否则回落到内置版本。
+   *  远端版本由后端 /api/legal/check 校验并净化后写入 localStorage。 */
+  function effectiveLegalVersion() {
+    const remote = localStorage.getItem(LEGAL_REMOTE_KEY);
+    return (remote && /^[0-9]{4,12}$/.test(remote)) ? remote : DISCLAIMER_VERSION;
+  }
+
   function disclaimerAcked() {
-    return localStorage.getItem('siwx-disclaimer-ack') === DISCLAIMER_VERSION;
+    return localStorage.getItem('siwx-disclaimer-ack') === effectiveLegalVersion();
   }
 
   async function openDisclaimer(mode) {   // 'gate' 需确认 | 'review' 重读
@@ -575,7 +584,7 @@
     h2.textContent = '免责声明 · 法律声明';
     const ver = document.createElement('span');
     ver.className = 'hint';
-    ver.textContent = `v${DISCLAIMER_VERSION}`;
+    ver.textContent = `v${effectiveLegalVersion()}`;
     head.append(h2, ver);
 
     const sub = document.createElement('div');
@@ -618,7 +627,7 @@
       accept.textContent = '我已阅读并同意';
       accept.disabled = true;                 // 条款加载完成前禁止确认（fail-open 修复）
       accept.addEventListener('click', () => {
-        localStorage.setItem('siwx-disclaimer-ack', DISCLAIMER_VERSION);
+        localStorage.setItem('siwx-disclaimer-ack', effectiveLegalVersion());
         localStorage.setItem('siwx-disclaimer-ack-ts', String(Date.now()));  // 前端留痕：确认时间戳
         ov.remove();
         overlayOpen = false;
@@ -643,25 +652,36 @@
        条款一字未显示不得完成法律确认。 */
     async function loadBody() {
       body.textContent = '加载中…';
-      try {
-        const r = await fetch(`/pages/disclaimer.html?v=${SX.uiVersion}`);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        body.innerHTML = await r.text();
-        if (accept) accept.disabled = false;
-      } catch (e) {
-        body.innerHTML = '';
-        body.insertAdjacentHTML('beforeend',
-          '<div class="card"><h2>免责声明加载失败</h2>' +
-          `<p class="dim">${SX.esc(String(e))}</p>` +
-          '<p class="dim">请检查后端服务是否正常；也可前往 GitHub 仓库（github.com/ImUpXuu/SIWX）阅读 README 中的完整免责声明。</p></div>');
-        if (accept) accept.disabled = true;
-        const retry = document.createElement('button');
-        retry.className = 'btn';
-        retry.textContent = '重新加载';
-        retry.style.marginTop = '10px';
-        retry.addEventListener('click', loadBody);
-        body.appendChild(retry);
+      const remote = localStorage.getItem(LEGAL_REMOTE_KEY);
+      // 远端版本已下发过 → 读后端净化后的最新文本；否则用内置页面片段
+      const sources = [
+        ...(remote ? [`/api/legal/text?v=${encodeURIComponent(remote)}`] : []),
+        `/pages/disclaimer.html?v=${SX.uiVersion}`,
+      ];
+      let lastErr = null;
+      for (const url of sources) {
+        try {
+          const r = await fetch(url, { cache: 'no-store' });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          body.innerHTML = await r.text();
+          if (accept) accept.disabled = false;
+          return;
+        } catch (e) {
+          lastErr = e;
+        }
       }
+      body.innerHTML = '';
+      body.insertAdjacentHTML('beforeend',
+        '<div class="card"><h2>免责声明加载失败</h2>' +
+        `<p class="dim">${SX.esc(String(lastErr))}</p>` +
+        '<p class="dim">请检查后端服务是否正常；也可前往 GitHub 仓库（github.com/ImUpXuu/SIWX）阅读 README 中的完整免责声明。</p></div>');
+      if (accept) accept.disabled = true;
+      const retry = document.createElement('button');
+      retry.className = 'btn';
+      retry.textContent = '重新加载';
+      retry.style.marginTop = '10px';
+      retry.addEventListener('click', loadBody);
+      body.appendChild(retry);
     }
     loadBody();
   }
@@ -889,6 +909,21 @@
    * 但条款门禁照常生效，且侧栏常驻「引导未完成」续跑入口；条款版本更新时
    * 对老用户补一次声明确认；配置完成且未看过导览时，进入主界面放一轮
    * 分步导览（看完/跳过写 siwx-tour-done，只出现一次）。 */
+  /* 条款版本检查：启动时异步比对远端 manifest，过时则要求重新确认。
+     网络不可达/公司网络/镜像失败都只是"不弹"，绝不影响使用。 */
+  function checkLegalUpdate() {
+    fetch('/api/legal/check', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (!d || !d.outdated || !d.remote) return;
+        const prev = localStorage.getItem(LEGAL_REMOTE_KEY);
+        localStorage.setItem(LEGAL_REMOTE_KEY, String(d.remote));
+        if (prev !== String(d.remote) && !disclaimerAcked()) openDisclaimer('gate');
+      })
+      .catch(() => { /* 静默：离线属于正常场景 */ });
+  }
+
+  checkLegalUpdate();
   loadAccounts().finally(() => {
     loadPluginMenu();
     if (!SX.setupDone()) {

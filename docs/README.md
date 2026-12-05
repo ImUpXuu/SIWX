@@ -1,6 +1,6 @@
 # stories-in-wx 文档中心
 
-> **版本**: v5.4.0 | **日期**: 2026-12-03 | **平台**: Windows / macOS / Linux (依赖 DPAPI / 微信进程读取 / LLDB / INT3 进程内钩子)
+> **版本**: v5.4.1 | **日期**: 2026-12-05 | **平台**: Windows / macOS / Linux (依赖 DPAPI / 微信进程读取 / LLDB / INT3 进程内钩子)
 
 ## 一句话定位
 
@@ -139,7 +139,7 @@ stories-in-wx-py/
 ├── exports/                # 导出产物（运行后生成）
 │
 └── siwx/                   # 核心包
-    ├── __init__.py         # __version__ = "5.4.0"（版本唯一来源）
+    ├── __init__.py         # __version__ = "5.4.1"（版本唯一来源）
     ├── cli.py              # argparse 子命令 + 流程编排
     ├── extract.py          # 编排器（全局收割 + 两层缓存）
     ├── sqlcipher.py        # SQLCipher 4 原语 + 流式解密

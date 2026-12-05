@@ -48,7 +48,8 @@
 
 ## 5. 其他
 
-- 非 Windows 平台密钥库为明文 JSON（权限 0600），见 THREAT_MODEL.md。
+- Linux 平台密钥库为明文 JSON（权限 0600）；macOS 已用 Keychain + AES-256-GCM
+  （`SIWXKEY2`），Windows 用 DPAPI。见 THREAT_MODEL.md。
 - MCP 面向 AI 客户端开放聊天读取：工具级开关与 chat 级白名单
   （mcp_config.json 的 `chat_allowlist`，审计 A2）已落地；字段级限制
   （按字段裁剪返回内容）仍为待办（审计 G4）。

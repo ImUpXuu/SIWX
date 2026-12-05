@@ -245,6 +245,25 @@
 .chat-wrap.selecting .m-check { display: block; }
 .m-row.selected { outline: 2px solid var(--accent-line); outline-offset: 3px; border-radius: var(--radius-sm); background: var(--accent-soft); }
 .m-row.selected .m-check { display: block; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+/* 多选「选择到这里」：消息之间的一条可点击横线（微信式范围连选）。
+   只在「多选中且已有锚点」时显示——没有起点，连选没有意义。
+   横线本身留 16px 命中区，平时是很淡的虚线，悬停变实线并浮出文字。 */
+.sel-gap { display: none; position: relative; height: 16px; margin: -5px 0; cursor: pointer; }
+.chat-wrap.selecting.has-anchor .sel-gap { display: block; }
+.sel-gap::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%;
+  border-top: 1px dashed var(--line); opacity: .35;
+  transition: opacity .15s, border-color .15s;
+}
+.sel-gap > span {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 1px 10px; border-radius: 999px; font-size: 11px; line-height: 16px;
+  background: var(--card); border: 1px solid var(--line); color: var(--muted);
+  opacity: 0; pointer-events: none;
+  transition: opacity .15s, color .15s, border-color .15s;
+}
+.sel-gap:hover::before { opacity: 1; border-top-style: solid; border-color: var(--accent-line); }
+.sel-gap:hover > span { opacity: 1; color: var(--accent-fg); border-color: var(--accent-line); }
 .m-row.jump-hit { animation: cPulse 1.2s ease; }
 @keyframes cPulse { 0% { background: var(--accent-soft); } 100% { background: transparent; } }
 .c-timeline {

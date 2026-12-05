@@ -3,7 +3,7 @@
   /* 静态资源缓存戳（页面模块动态 import widgets.js 也共用它）。改了 ui/ 下的
      js/css 就 +1，并同步 siwx/ui/index.html 的 ?v=（由
      scripts/check_version_consistency.py 断言一致性）。 */
-  const UI_VERSION = '2026110802';
+  const UI_VERSION = '2026120501';
 
   function esc(s) {
     const d = document.createElement('div');

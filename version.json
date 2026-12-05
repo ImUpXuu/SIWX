@@ -1,12 +1,12 @@
 {
-  "version": "5.4.0",
-  "date": "2026-12-03 14:17:54",
-  "notes": "# v5.4.0 微信 4.2 适配与视频副本修复\n\n> 无破坏性变更，无需迁移。新增微信 4.2 的密钥提取适配（Windows / macOS）。\n\n## 微信 4.2 适配\n\n- **Windows**：配置掩码与布局漂移适配——配置 blob 上限 1KB→8KB、config 对象按候选偏移读取（0x88/0x80/0x90/0x78/0x98）、掩码求解改为逐 blob 递进（已知明文 crib / x'' 字面量 / ASCII 打分）、候选提取接受裸 hex 长串；全部失败时输出不含密钥的形态诊断（issue #49）\n- **macOS**：登录页诱饵 KDF 不再「首中即停」——收集全部 32 字节候选、逐个 PBKDF2(256000) + page-1 HMAC 验真，断点窗口 30s→150s（issue #48 / PR #50）\n\n## 修复\n\n- 视频附件导出取副本与网页预览统一：合并多数据根、同 md5 取最大，避免半成品/残留顶掉完整文件（issue #51）\n\n## 文档\n\n- KNOWN_LIMITATIONS 补充「视频通常只有本地压缩版」的数据边界\n- docs/README 版本号漂移修正\n\n## 验证\n\n- 全量测试 902 通过 / 9 跳过（含 12 条新增回归）\n- macOS 4.2 真机 34/34（PR #50）\n\n## 贡献者\n\n- @autoxxx：macOS 微信 4.2 诱饵 KDF 定位与修复\n- @noobakong：聊天 zstd 解压并发崩溃修复\n- @ShunKun：朋友圈小黄脸表情渲染、实况视频按需解密",
+  "version": "5.4.1",
+  "date": "2026-12-05 09:08:58",
+  "notes": "# v5.4.1 条款自动检查、聊天多选与 macOS 密钥库加密\n\n> 无破坏性变更。macOS 用户升级后请确认密钥库仍可读取（旧明文会自动迁移为密文）。\n\n## 新增\n\n- **条款版本自动检查**：应用启动时检查仓库 `legal.json` 的条款版本；若本地过时，则从 GitHub 拉取新版本、经**服务端净化**后存到本地，并要求重新确认（离线/网络受限时静默跳过，不影响使用）\n- **聊天页多选「选择到这里」**：点一条消息成为锚点后，消息之间出现可点击横线；点线把锚点到此条整段选中，再点同一条线整段取消（锚点不变，可继续点更远的线扩大范围）\n- **macOS 密钥库加密**：Keychain 保管 32B 文件密钥 + AES-256-GCM（`SIWXKEY2`），`WhenUnlockedThisDeviceOnly` 不同步 iCloud、不迁移；旧明文首次读取自动迁移；Keychain 不可用（锁定/无 GUI/自检失败）时回退明文 0600 并告警；`SIWX_KEYCHAIN_DISABLE=1` 可关闭\n\n## 文档 / 合规\n\n- 免责声明重写：用途限定为「技术研究与教学演示工具」，仅允许模拟数据、测试数据或自行构造的样本；明确禁止真实生产环境、任何真实账号数据（含使用者本人真实账号）与任何第三方应用/服务的真实数据库与生产数据\n- 新增披露：网络访问与第三方服务（腾讯 CDN/地图、GitHub 与镜像、无遥测）、AI/MCP 数据出境、备份与恢复（含「恢复到微信源库」的破坏性风险）、第三方插件、名称与冒用分发、技术局限与不作保证\n- 条款版本号更新为 20261205，老用户升级后需重新确认一次\n\n## 升级提示\n\n- macOS 首次启动可能弹一次钥匙串授权（未签名或本地重建的 .app 每次签名变化都会重新询问）\n- 换机或重置钥匙串后旧 `keystore.bin` 无法解密，需要重新提取一次密钥",
   "assets": {
-    "windows": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/stories-in-wx-v5.4.0-windows-x64.exe",
-    "macos_dmg": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/stories-in-wx-v5.4.0-macos.dmg"
+    "windows": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.1/stories-in-wx-v5.4.1-windows-x64.exe",
+    "macos_dmg": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.1/stories-in-wx-v5.4.1-macos.dmg"
   },
-  "sha256": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/SHA256SUMS.txt",
+  "sha256": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.1/SHA256SUMS.txt",
   "update_scripts": {
     "windows": "https://raw.gh.1s.fan/ImUpXuu/SIWX/main/scripts/update_win.bat",
     "macos": "https://raw.gh.1s.fan/ImUpXuu/SIWX/main/scripts/update_mac.sh"
