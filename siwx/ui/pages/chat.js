@@ -186,6 +186,15 @@ async function init() {
       loadNewer();
       return;
     }
+    // 「选择到这里」横线：从锚点连选到这条（优先于行点击，横线不属于任何行）
+    const gapEl = ev.target.closest('.sel-gap');
+    if (gapEl) {
+      if (selectionMode) {
+        ev.preventDefault();
+        selectTo(gapEl.dataset.gapKey);
+      }
+      return;
+    }
     // 多选模式下点击链接只做选中，不触发跳转
     if (selectionMode && ev.target.closest('a')) ev.preventDefault();
     const copyBtn = ev.target.closest('.m-copy');
@@ -830,7 +839,12 @@ function renderMessageList(msgs) {
   return msgs.map((m, i) => {
     const prev = i > 0 ? msgs[i - 1] : null;
     const showTime = !prev || (m.ts || 0) - (prev.ts || 0) > 300;
-    return (showTime ? `<div class="m-time-chip">${fmtTs(m.ts)}</div>` : '') + bubble(m);
+    // 多选「选择到这里」：每条消息前挂一条可点击横线（微信式范围连选）。
+    // 横线随消息一起渲染，多选时由 CSS 显示；点它 = 从上次点选的那条
+    // 连选到这条（含），再点同一条可整段取消。
+    const gap = `<div class="sel-gap" data-gap-key="${esc(msgKey(m))}"` +
+                ` title="选择到这里"><span>选择到这里</span></div>`;
+    return gap + (showTime ? `<div class="m-time-chip">${fmtTs(m.ts)}</div>` : '') + bubble(m);
   }).join('');
 }
 
@@ -1289,6 +1303,9 @@ function refreshSelectionUI() {
   el('c-msgs')?.querySelectorAll('.m-row[data-key]').forEach(row => {
     row.classList.toggle('selected', selectedKeys.has(row.dataset.key));
   });
+  // 「选择到这里」横线只在多选且有锚点时出现：没有起点，连选无意义
+  el('chat-wrap')?.classList.toggle('has-anchor',
+    !!selectionMode && !!rangeAnchorKey);
   const n = selectedKeys.size;
   const btn = el('c-copy-selected');
   if (btn) {
@@ -1301,6 +1318,35 @@ function refreshSelectionUI() {
 }
 
 /* ── 多选范围菜单（微信式「选择以上 / 以下」）────────────────── */
+/** 「选择到这里」：把锚点到本条之间的消息整段选中。
+ *
+ *  规则（与微信多选的心智一致）：
+ *   - 还没有锚点（刚进多选没点过）→ 这一下就成为起点，只选本条；
+ *   - 已有锚点 → 选中 [锚点, 本条] 区间；若该区间**已全部选中**则整段取消，
+ *     这样同一条横线反复点就是"选进来 / 退回去"；
+ *   - 锚点保持不变，方便继续点更远的横线扩大范围。
+ */
+function selectTo(key) {
+  const b = loadedMessages.findIndex(m => msgKey(m) === key);
+  if (b < 0) return;
+  const anchor = rangeAnchorKey
+    ? loadedMessages.findIndex(m => msgKey(m) === rangeAnchorKey)
+    : -1;
+  if (anchor < 0) {
+    selectedKeys.add(key);
+    rangeAnchorKey = key;
+    refreshSelectionUI();
+    return;
+  }
+  const lo = Math.min(anchor, b);
+  const hi = Math.max(anchor, b);
+  const keys = [];
+  for (let i = lo; i <= hi; i++) keys.push(msgKey(loadedMessages[i]));
+  const allPicked = keys.every(k => selectedKeys.has(k));
+  keys.forEach(k => (allPicked ? selectedKeys.delete(k) : selectedKeys.add(k)));
+  refreshSelectionUI();
+}
+
 function rangeSelect(key, dir, add) {
   const idx = loadedMessages.findIndex(m => msgKey(m) === key);
   if (idx < 0) return;
