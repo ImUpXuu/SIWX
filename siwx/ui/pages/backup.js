@@ -3,7 +3,8 @@
         微信在跑则两段式 allowKill 确认。
    恢复：选包 → 输密码 → analyze（只读 diff 报告）→ 确认 → apply（任务槽）。
         消息合入专用恢复分片，不碰微信数据目录。 */
-import { createDatePicker } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDatePicker } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fetchJSON, fmtListTs, toast, getAccount } = window.SX;
 

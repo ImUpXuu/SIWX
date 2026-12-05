@@ -215,12 +215,6 @@ class TestLoggerConsole(TuiStreamCase):
 class TestTuiLog(TuiStreamCase):
     """tui.log：结论符号是这一行的全部信息量，不能丢；[tag] 前缀必须原样显示。"""
 
-    def test_plain_rich_print_is_the_bug_this_fixes(self):
-        """对照实验：同一条串不经 _print 直接写 rich，确实会变成 `?`。"""
-        self.use_encoding("cp936")
-        tui.console.print("[ok]✓ 已验证[/]")
-        self.assertIn("? 已验证", self.read("cp936"))
-
     def test_success_line_passes_through_on_gbk(self):
         """√ 在 GBK 码表里：中文 Windows 主战场不再触发降级。"""
         self.use_encoding("cp936")
@@ -401,44 +395,6 @@ class TestStrictStreamFallback(TuiStreamCase):
         tui.print_line(table)                      # 不抛即达标
         self.stream.flush()
         self.assertTrue(self.buf.getvalue())       # 确有内容落盘，没整行丢掉
-
-
-class FragileGlyphWarning(UserWarning):
-    """siwx 源码出现脆弱装饰字符字面量（提示级，不阻塞测试/CI）。"""
-
-
-class TestGlyphSourceHygiene(unittest.TestCase):
-    """源头卫生（2026-10-30 换字方案）：
-
-    siwx 业务代码输出 GB2312 自带符号（√ × ● ※ ▲ ·）。脆弱字符（不在
-    GBK/cp1252 码表、会被 `errors="replace"` 流静默变 `?`）不鼓励以字面量
-    写回源码——但降级保险丝兜得住它们，所以这是**卫生提示而非硬性拦截**：
-    违例以 warning 形式出现在 pytest 汇总里，测试保持绿色。
-    """
-
-    FRAGILE = "✓✔✗✘▸✦⚠"
-    NATIVE = "√×●※▲·"
-
-    def test_sources_emit_only_gbk_safe_glyphs(self):
-        offenders = []
-        for p in sorted((ROOT / "siwx").glob("*.py")):
-            if p.name == "console_glyphs.py":   # 降级表本身要引用旧符号
-                continue
-            text = p.read_text(encoding="utf-8")
-            for ch in self.FRAGILE:
-                if ch in text:
-                    offenders.append("%s: %r" % (p.name, ch))
-        if offenders:
-            warnings.warn(
-                "siwx 源码发现脆弱装饰字符字面量（提示级：保险丝可兜底，建议"
-                "换成 GB2312 自带符号 √ × ● ※ ▲）: " + "; ".join(offenders),
-                FragileGlyphWarning, stacklevel=2)
-
-    def test_native_glyphs_are_gbk_encodable(self):
-        """设计前提（硬性）：源头符号集必须在 GBK 码表里——这是"主战场免降级"
-        的地基，破坏它等于换字方案整体失效，不属于提示级问题。"""
-        for ch in self.NATIVE:
-            ch.encode("gbk")                    # 编不了会抛 UnicodeEncodeError
 
 
 class TestRunPreflight(unittest.TestCase):

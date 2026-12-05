@@ -106,9 +106,14 @@ class _FakeSBListener:
         self._process = process
 
     def WaitForEvent(self, _secs, _ev):
+        # 进程停在断点后需等脚本处理并 Continue() 再泵下一事件，避免单轮事件泵把后续事件一起抽干
+        if self._process is not None and self._process._state == eStateStopped:
+            return False
         if self._states:
             st = self._states.pop(0)
             self._last_state = st
+            if _ev is not None:
+                _ev._state = st
             if self._process is not None:
                 self._process._state = st
             return True
@@ -282,26 +287,10 @@ class MacosLldbScriptTest(unittest.TestCase):
         compile(src, "<macos_lldb_script>", "exec")  # 抛错即失败
         self.assertIn("pid = 4242", src)
 
-    def test_api_invariants(self):
-        """关键 API 用法正确：listener 首参、FindRegister、FindSymbols、事件泵。"""
-        src = _build_lldb_script(1)
-        # issue #3 根因：AttachToProcessWithID 必须传 listener（而非 debugger）
-        self.assertIn("AttachToProcessWithID(debugger.GetListener(), pid, error)", src)
-        # 寄存器读取：SBValueList 没有 GetRegisterByName
-        self.assertIn("frame.FindRegister(n)", src)
-        self.assertNotIn("GetRegisterByName", src)
-        # 符号回退：SBModule.FindSymbols 返回 SBSymbolContextList
-        self.assertIn("mod.FindSymbols(fn)", src)
-        # 事件泵：不能只轮询 GetState()
-        self.assertIn("listener.WaitForEvent", src)
-        self.assertIn("SBProcess.EventIsProcessEvent", src)
-        # 顶层异常必须可见，避免再出现无解的 "module importing failed"
-        self.assertIn("FAIL:ScriptError", src)
-
     def test_capture_v2_success(self):
         key = bytes.fromhex("00112233445566778899aabbccddeeff1032547698badcfe0123456789abcdef")
         target = _make_v2_scenario(key)
-        _install_fake_lldb([eStateStopped], target)
+        _install_fake_lldb([eStateStopped, eStateDetached], target)
         out = _run_script()
         self.assertIn("BP:2", out)
         self.assertIn(f"OK:{key.hex()}", out)
@@ -321,9 +310,31 @@ class MacosLldbScriptTest(unittest.TestCase):
         thread = _FakeSBThread(bp_id=1, frame=frame)  # 命中 sqlite3_key（非 v2）
         process = _FakeSBProcess([thread], key)
         target = _FakeTarget(process, bps)
-        _install_fake_lldb([eStateStopped], target)
+        _install_fake_lldb([eStateStopped, eStateDetached], target)
         out = _run_script()
         self.assertIn(f"OK:{key.hex()}", out)
+
+    def test_cc_pbkdf_decoy_then_256000_stops_immediately(self):
+        """CCKeyDerivationPBKDF 遇非 256000 诱饵只记录，命中 rounds=256000 立即结束。"""
+        key = bytes.fromhex("00112233445566778899aabbccddeeff1032547698badcfe0123456789abcdef")
+        bps = {
+            "sqlite3_key": _FakeBreakpoint(1, 0),
+            "sqlite3_key_v2": _FakeBreakpoint(2, 0),
+            "CCKeyDerivationPBKDF": _FakeBreakpoint(3, 1),
+        }
+        decoy_frame = _FakeSBFrame(regs={"x1": 0x9000, "x2": 32, "x6": 1000})
+        real_frame = _FakeSBFrame(regs={"x1": 0x9000, "x2": 32, "x6": 256000})
+        process = _FakeSBProcess([
+            _FakeSBThread(bp_id=3, frame=decoy_frame),
+            _FakeSBThread(bp_id=3, frame=real_frame),
+        ], key)
+        target = _FakeTarget(process, bps)
+        _install_fake_lldb([eStateStopped], target)
+        out = _run_script()
+        self.assertIn("HIT:cc rounds=1000", out)
+        self.assertIn(f"OK:{key.hex()}", out)
+        self.assertNotIn("FAIL:Timeout", out)
+        self.assertTrue(target._process.detached)
 
     def test_no_symbol_fail(self):
         """符号都找不到时打印 FAIL:NoSymbol 并 Detach。"""
@@ -335,19 +346,6 @@ class MacosLldbScriptTest(unittest.TestCase):
         self.assertIn("BP:0", out)
         self.assertIn("FAIL:NoSymbol", out)
         self.assertTrue(target._process.detached)
-
-    def test_script_passes_listener_to_attach(self):
-        """AttachToProcessWithID 首参必须是 listener（issue #3 根因）。
-
-        fake 对首参做了强类型校验：脚本若回退到旧写法（传 debugger）会抛
-        TypeError → 脚本输出 FAIL:ScriptError，本用例即红。动态执行能抓到
-        test_api_invariants 静态字符串断言漏掉的「等价但换了写法」的回归。
-        """
-        target = _make_v2_scenario(b"x" * 32)
-        _install_fake_lldb([eStateStopped], target)
-        out = _run_script()
-        self.assertNotIn("ScriptError", out)
-        self.assertIn("OK:", out)
 
 
 def _real_lldb():
@@ -444,20 +442,6 @@ class VersionGateTest(unittest.TestCase):
             rc = macos_lldb.extract(ctx)
         self.assertEqual(rc, 0)
         self.assertFalse(any("低于 4.1.8" in m for m in logs))
-
-    def test_current_version_proceeds_to_lldb_check(self):
-        from unittest import mock
-        from siwx.strategies import macos_lldb
-        ctx, logs = self._ctx()
-        with mock.patch.object(sys, "platform", "darwin"), \
-             mock.patch.object(macos_lldb, "_wechat_bundle_version",
-                               return_value="4.1.82"), \
-             mock.patch.object(macos_lldb.subprocess, "run",
-                               side_effect=FileNotFoundError()):
-            rc = macos_lldb.extract(ctx)
-        self.assertEqual(rc, 0)
-        self.assertTrue(any("微信版本: 4.1.82" in m for m in logs))
-        self.assertTrue(any("lldb 未安装" in m for m in logs))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 /* 日志页 —— 实时拉取服务端环形日志缓冲 */
-import { createDropdown } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDropdown } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fetchJSON, copyText, toast, timeStr } = window.SX;
 

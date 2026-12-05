@@ -10,9 +10,7 @@
  */
 (function () {
   const PAGES_BUILTIN = ['chat', 'sns', 'stats', 'export', 'backup', 'mcp', 'logs', 'settings'];
-  // 静态资源缓存戳（同时作为页面模块的 ?v=）。改了 ui/ 下的 js/css 就 +1，
-  // 并同步 siwx/ui/index.html 的 /common.js?v= 与 /app.js?v=（tests/test_version_sync.py 断言两者一致）。
-  const UI_VERSION = '2026120501';
+  // 静态资源缓存戳统一取 SX.uiVersion（定义在 common.js，改戳只动那一处）。
   // 免责声明条款版本：条款有实质更新时改此值，控制台会要求重新确认
   const DISCLAIMER_VERSION = '20261205';
 
@@ -35,7 +33,7 @@
   }
 
   function ensureCss(href) {
-    const key = `${href}?v=${UI_VERSION}`;
+    const key = `${href}?v=${SX.uiVersion}`;
     if (loadedCss[key]) return;
     loadedCss[key] = true;
     const link = document.createElement('link');
@@ -333,6 +331,39 @@
     if (findPage(currentPageName())) navigate();
   }
 
+  /* ── 局域网暴露横幅（审计 A3）────────────────────────────────
+   * --trust-lan 启动时 /api/status 返回 exposed=true：API 含明文聊天读取
+   * 且无访问凭证，局域网内任何设备都可达。顶部常驻横幅提示，带关闭按钮；
+   * 关闭状态不持久化——每次启动重现，保证暴露态始终被看见。 */
+  let exposedBannerDismissed = false;
+
+  function updateExposedBanner(exposed) {
+    const old = document.getElementById('exposed-banner');
+    if (!exposed || exposedBannerDismissed) {
+      if (old) old.remove();
+      return;
+    }
+    if (old) return;                         // 已在展示，不重复插
+    const bar = document.createElement('div');
+    bar.id = 'exposed-banner';
+    bar.className = 'exposed-banner';
+    bar.setAttribute('role', 'alert');
+    const text = document.createElement('span');
+    text.className = 'exposed-banner-text';
+    text.textContent = '⚠ 当前对局域网开放（--trust-lan）：API 含明文聊天读取，且无访问凭证';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'exposed-banner-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', '关闭局域网暴露提示');
+    close.addEventListener('click', () => {
+      exposedBannerDismissed = true;         // 仅本轮会话：不写 localStorage，重启重现
+      bar.remove();
+    });
+    bar.append(text, close);
+    document.body.insertBefore(bar, document.body.firstChild);
+  }
+
   /* 侧栏微信状态 */
   async function sideStatus() {
     if (document.hidden) return;             // 后台标签页暂停轮询
@@ -340,6 +371,7 @@
       const s = await (await fetch('/api/status')).json();
       document.getElementById('side-wx').textContent =
         s.wechat_running ? `微信运行中 · ${s.pids.length} 进程` : '微信未运行';
+      updateExposedBanner(!!s.exposed);      // 审计 A3：复用同一轮询驱动暴露横幅
     } catch (e) {
       document.getElementById('side-wx').textContent = '后端离线';
     }
@@ -441,7 +473,7 @@
     overlayOpen = true;
     (async () => {
       try {
-        if (!onboardingMod) onboardingMod = await import(`/onboarding.js?v=${UI_VERSION}`);
+        if (!onboardingMod) onboardingMod = await import(`/onboarding.js?v=${SX.uiVersion}`);
         onboardingMod.open({
           mode,
           completable: !done,              // 跳过后续跑：完成提取即视为完成配置
@@ -624,7 +656,7 @@
       // 远端版本已下发过 → 读后端净化后的最新文本；否则用内置页面片段
       const sources = [
         ...(remote ? [`/api/legal/text?v=${encodeURIComponent(remote)}`] : []),
-        `/pages/disclaimer.html?v=${UI_VERSION}`,
+        `/pages/disclaimer.html?v=${SX.uiVersion}`,
       ];
       let lastErr = null;
       for (const url of sources) {

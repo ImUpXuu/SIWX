@@ -84,6 +84,32 @@ def _iter_candidates(root: Path) -> list:
     return out
 
 
+def iter_disabled(root: Path = None) -> list:
+    """已禁用的插件（加载器 `.disabled` 跳过约定的另一面）。
+
+    返回 [(name, path)]：单文件 `<name>.py.disabled` 与包目录
+    `<name>.disabled/` 两种形态。供 API 层把禁用态插件也列出来，
+    用户才有地方点「启用」。
+    """
+    root = root or plugins_root()
+    if not root.is_dir():
+        return []
+    out = []
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return out
+    for p in entries:
+        name = p.name
+        if name.startswith(_SKIP_PREFIX) or name == "__pycache__":
+            continue
+        if p.is_file() and name.endswith(".py.disabled"):
+            out.append((name[: -len(".py.disabled")], p))   # 还原为插件名
+        elif p.is_dir() and name.endswith(".disabled"):
+            out.append((name[: -len(".disabled")], p))
+    return out
+
+
 def _module_name(kind: str, name: str, path: Path) -> str:
     """生成唯一模块名，避免与 sys.modules 中同名包冲突。"""
     digest = hashlib.md5(str(path).encode("utf-8")).hexdigest()[:8]
@@ -233,6 +259,10 @@ def load_all(reset: bool = False) -> _report.PluginLoadReport:
                          f"加载成功 version={getattr(st, 'version', '?')} "
                          f"耗时={ms_total:.1f}ms (import {ms_import:.1f}ms) "
                          f"hooks={getattr(st, 'hooks', {})}")
+            # 审计 A1：插件 = 用户全权限任意代码，来源必须始终可见。
+            # 无历史比对能力（不做持久化状态），退化为每个成功加载的插件
+            # 打一条 info 带来源路径，供日志页/排障时核对插件出处。
+            log.info("plugin", f"已加载插件 {name} 来源: {path}")
 
     registry._loaded = True
     log.info("plugin", rep.summary())

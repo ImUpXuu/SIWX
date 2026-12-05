@@ -9,19 +9,15 @@
    再点一次整段取消（锚点保持不变，可继续点更远的线扩大范围）；
 4. 没有锚点时连选没有意义，横线不显示。
 
-本文件只做静态断言与 node 语法检查（无浏览器环境）；真实交互由人工冒烟。
+本文件只做静态断言（无浏览器环境，JS 语法由 CI node --check 门禁覆盖）；真实交互由人工冒烟。
 """
 import re
-import shutil
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CHAT_JS = ROOT / "siwx" / "ui" / "pages" / "chat.js"
 CHAT_CSS = ROOT / "siwx" / "ui" / "pages" / "chat.css"
-NODE = shutil.which("node")
 
 
 def _read(path: Path) -> str:
@@ -85,19 +81,6 @@ class TestChatSelectToHere(unittest.TestCase):
         m = re.search(r'data-gap-key="\$\{([^}]+)\}"', src)
         self.assertIsNotNone(m, "sel-gap 的 data-gap-key 不是模板插值")
         self.assertIn("esc(", m.group(1))
-
-
-@unittest.skipUnless(NODE, "未安装 node，跳过 JS 语法检查")
-class TestChatJsSyntax(unittest.TestCase):
-
-    def test_chat_js_parses(self):
-        with tempfile.TemporaryDirectory(prefix="siwx_chatjs_") as td:
-            target = Path(td) / "chat.mjs"
-            shutil.copyfile(CHAT_JS, target)
-            proc = subprocess.run([NODE, "--check", str(target)],
-                                  capture_output=True, text=True, timeout=120)
-        self.assertEqual(proc.returncode, 0,
-                         f"chat.js 语法错误：{proc.stderr.strip()}")
 
 
 if __name__ == "__main__":

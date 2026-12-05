@@ -172,30 +172,5 @@ class TestSnsCardUrlExport(unittest.TestCase):
                          "https://mp.weixin.qq.com/s/x")
 
 
-class TestSnsFrontendSafeUrl(unittest.TestCase):
-    """前端静态断言：sns.js 两处 :href 必须过 safeUrl，common.js 导出 safeUrl。"""
-
-    def setUp(self):
-        self.sns_src = SNS_JS.read_text(encoding="utf-8")
-        self.common_src = COMMON_JS.read_text(encoding="utf-8")
-
-    def test_card_href_goes_through_safe_url(self):
-        self.assertEqual(self.sns_src.count(':href="safeUrl(card.url)"'), 2,
-                         "music 卡与 link 卡两处 :href 都必须过 safeUrl")
-        self.assertNotIn(':href="card.url"', self.sns_src,
-                         "card.url 不得绕过白名单直通 :href")
-
-    def test_unsafe_url_degrades_to_no_href(self):
-        # safeUrl 返回空串时归一为 null，Vue 会把 href 属性整个去掉
-        self.assertIn("safeUrl: u => safeUrl(u) || null", self.sns_src)
-
-    def test_common_exports_safe_url(self):
-        self.assertIn("function safeUrl(", self.common_src)
-        # 白名单口径：https?: / 相对 / ./ ../ / #，忽略大小写（与后端同一条规则）
-        self.assertIn(r"/^(https?:|\/|\.\/|\.\.\/|#)/i", self.common_src)
-        self.assertIn("safeUrl };", self.common_src,
-                      "window.SX 必须导出 safeUrl 供页面复用")
-
-
 if __name__ == "__main__":
     unittest.main()

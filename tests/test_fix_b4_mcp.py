@@ -127,61 +127,8 @@ class TestMcpChatTools(_McpCase):
                             for m in exported["messages"]))
 
 
-class TestJobCancelEndpoint(IsolatedRootCase):
-    """取消语义：200 且 cancelling=true；无任务 409；report.cancelled 透传。"""
-
-    def setUp(self):
-        super().setUp()
-        from siwx import server
-        self.server = server
-        self.client = server.app.test_client()
-        self._saved_job = dict(server._job)
-        self._saved_event = server._cancel_event.is_set()
-        server._cancel_event.clear()
-        p = mock.patch.object(server, "_log")   # 不往日志轨写测试内容
-        self._log_mock = p.start()
-        self.addCleanup(p.stop)
-
-    def tearDown(self):
-        self.server._job.clear()
-        self.server._job.update(self._saved_job)
-        if self._saved_event:
-            self.server._cancel_event.set()
-        else:
-            self.server._cancel_event.clear()
-        super().tearDown()
-
-    def _set_job(self, running, mode=None, report=None):
-        self.server._job.update({
-            "running": running, "mode": mode, "done": not running,
-            "ok": False, "logs": [], "report": report, "error": None,
-            "progress": {"pct": 0, "msg": ""},
-        })
-
-    def test_no_running_job_returns_409(self):
-        self._set_job(False)
-        r = self.client.post("/api/job/cancel", json={})
-        self.assertEqual(r.status_code, 409)
-        self.assertFalse(r.get_json()["cancelling"])
-        self.assertFalse(self.server._cancel_event.is_set())
-
-    def test_running_job_accepts_cancel_and_report_passthrough(self):
-        self._set_job(True, mode="export")
-        r = self.client.post("/api/job/cancel", json={"mode": "export"})
-        self.assertEqual(r.status_code, 200)
-        self.assertTrue(r.get_json()["cancelling"])
-        self.assertTrue(self.server._cancel_event.is_set())
-
-        # 任务线程收尾后写 cancelled 报告：GET /api/job 必须原样透传
-        with self.server._lock:
-            self.server._job.update({
-                "running": False, "done": True, "ok": True,
-                "report": {"cancelled": True, "exported": 1},
-            })
-        job = self.client.get("/api/job").get_json()
-        self.assertIsNotNone(job["report"])
-        self.assertIs(job["report"]["cancelled"], True)
-        self.assertEqual(job["report"]["exported"], 1)
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":

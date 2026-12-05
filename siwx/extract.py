@@ -130,6 +130,23 @@ def global_harvest(dirs, entries_by_dir, log=print, only_missing=None):
     return key_map, attrib
 
 
+def _partial_key_warnings(salts: list, verified: int, total: int) -> list:
+    """密钥部分命中（审计 B2：0 < verified < total）时生成结构化警告。
+
+    每项含未验证 salt 的掩码（复用 mask_key 口径，绝不输出原始 salt）、
+    涉及的库文件与建议动作。全灭（verified == 0）走函数末尾既有的成因
+    提示块，不在这里重复。"""
+    if not (0 < verified < total):
+        return []
+    return [{
+        "type": "partial_keys",
+        "verified": verified, "total": total,
+        "salt_masked": mask_key(s.get("salt") or ""),
+        "dbs": list(s.get("dbs") or []),
+        "hint": "该库未解密，对应会话会缺失；在微信中打开对应账号的聊天后重新提取",
+    } for s in salts if not s.get("verified")]
+
+
 def extract_keys_for_dir(db_dir: str, log=print, preset=None,
                          entries=None, use_memory=True) -> dict:
     """对单个账号执行提取。preset = 全局收割/密钥库的 {salt: key}。"""
@@ -257,6 +274,20 @@ def extract_keys_for_dir(db_dir: str, log=print, preset=None,
         from siwx.discover import find_wechat_pids
         if not find_wechat_pids():
             log("[extract] ▲ 未检测到微信进程！请先启动微信")
+
+    # 审计 B2：部分命中也要说话——未验证 salt 对应的库解不开，聊天页表现为
+    # "静默缺会话"。结构化警告随 report 带给调用方（server 任务报告 / CLI），
+    # 日志与上面的全灭提示块同风格；salt 一律走掩码口径，绝不输出原文。
+    partial = _partial_key_warnings(salts, report["verified"], report["total_salts"])
+    if partial:
+        report["warnings"] = partial
+        log(f"[extract] ▲ 部分命中: {report['verified']}/{report['total_salts']} salt 已验证，"
+            f"其余库未解密（对应会话会缺失）:")
+        for w in partial:
+            dbs = w["dbs"]
+            log(f"  · salt={w['salt_masked']} 涉及 {len(dbs)} 个库: "
+                f"{', '.join(dbs[:3])}{'…' if len(dbs) > 3 else ''}")
+        log("  建议: 在微信中打开对应账号的聊天（触发密钥进入内存）后重新提取")
 
     return report
 
@@ -600,7 +631,11 @@ def auto_all(out_dir: str, log=print, use_cache=True, workers=None):
         rep = extract_keys_for_dir(db, log, preset=preset,
                                    entries=entries_by_dir.get(db),
                                    use_memory=_use_memory_per_account())
-        log(f"账号 {wxid}: 密钥 {rep['verified']}/{rep['total_salts']}")
+        # 审计 B2：部分命中在账号行上点破（细节警告块已随 extract_keys_for_dir 打出）
+        partial_note = ("（部分命中——其余库未解密，会话会缺失；在微信中打开"
+                        "对应聊天后重新提取）"
+                        if 0 < rep["verified"] < rep["total_salts"] else "")
+        log(f"账号 {wxid}: 密钥 {rep['verified']}/{rep['total_salts']}{partial_note}")
         dec = None
         if rep["verified"] > 0:
             dec = decrypt_dir(db, str(Path(out_dir) / wxid), log,

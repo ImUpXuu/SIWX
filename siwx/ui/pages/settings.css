@@ -23,6 +23,17 @@
 .ov-row .pill, .ov-row .badge { justify-self: start; }
 
 /* ── 插件设置块 ───────────────────────────────── */
+/* 审计 A1：插件风险声明（卡片头常驻一行） */
+.plg-risk {
+  background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--radius);
+  padding: 8px 12px; margin-bottom: 12px; font-size: 13px; color: var(--warn);
+}
+.plg-src {
+  max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  direction: rtl;            /* 路径过长时保留末段（文件名），截断头部 */
+  text-align: left;
+}
+.plg-block.plg-disabled { opacity: .65; }
 .plg-block {
   border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; background: var(--card);
@@ -60,3 +71,6 @@
   .plg-block .s-item { grid-template-columns: 1fr; }
   .ov-row { grid-template-columns: 1fr; gap: 4px; }
 }
+
+/* 审计 B2：密钥部分命中的点破说明（badge-part 旁的可读补充） */
+.ds-partial-warn { margin-top: 6px; font-size: 12px; color: var(--warn); word-break: break-word; }

@@ -192,7 +192,7 @@ class _SecurityKeychain:
                 try:
                     self._cf.CFRelease(r)
                 except Exception:
-                    pass
+                    pass    # 兜底释放 CF 句柄，避免清理失败掩盖主路径异常
 
     # -- 公共操作 -----------------------------------------------------
     def get_with(self, service: str, account: str) -> bytes | None:

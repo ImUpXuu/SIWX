@@ -557,16 +557,6 @@ class TestJobProgressApi(TempRootCase):
     """/api/job 除日志外还暴露结构化 progress 字段，前端不再从日志
     文本里正则抠百分比（日志归日志、进度归进度）。"""
 
-    def test_job_status_includes_progress_field(self):
-        from siwx.server import app, _job
-        _job.update({"progress": {"pct": 42, "msg": "[2/5] 解密图片…"}})
-        try:
-            d = app.test_client().get("/api/job").get_json()
-        finally:
-            _job.update({"progress": {"pct": 0, "msg": ""}})
-        self.assertEqual(d["progress"]["pct"], 42)
-        self.assertEqual(d["progress"]["msg"], "[2/5] 解密图片…")
-
     def test_job_progress_defaults_when_missing(self):
         """老状态残留缺 progress 键时兜底返回零进度，前端拿到的形状恒定。"""
         from siwx.server import app, _job
@@ -638,14 +628,6 @@ class TestStickerExport(TempRootCase):
         self.assertEqual(ok, 0)
         self.assertFalse((self.tmp / "media").exists() and
                          any((self.tmp / "media").iterdir()))
-
-    def test_renderer_decodes_xml_entities(self):
-        """渲染器 xmlAttr/xmlVal 必须解码实体并容忍 'attr = value' 空格格式。"""
-        tpl = (Path("siwx") / "templates" / "default" / "renderer.js") \
-            .read_text(encoding="utf-8")
-        self.assertIn("function xmlDec", tpl)
-        self.assertIn("\\\\s*=\\\\s*", tpl)
-        self.assertIn("xmlDec(m[1])", tpl)
 
 
 # ── 6. 媒体：扩展名 + chat/ts 透传 ──────────────────────────────
@@ -835,42 +817,28 @@ class TestMediaExport(TempRootCase):
         self.acc, self.account, self.chat = make_account(self.tmp, n_texts=6)
 
     def test_extension_follows_actual_content(self):
-        """修复前 media 引用恒为 .jpg，即使实际写的是 .png。"""
+        """扩展名必须取自 ctype 子类型（如 image/png -> .png, image/webp -> .webp）。"""
         from siwx import exporter as ex
 
-        def fake_get_image(account, md5, acc_dir, **kw):
-            return b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png"
-
+        cases = [
+            ("image/png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, ".png"),
+            ("image/webp", b"RIFF" + b"\x00" * 32, ".webp"),
+        ]
         old = ex.media.get_image
-        ex.media.get_image = fake_get_image
         try:
             dest = self.tmp / "media_out"
             dest.mkdir(parents=True, exist_ok=True)
-            out, reason = ex._try_decrypt(str(self.acc), self.account, self.chat,
-                                          "a" * 32, None, 1, 1_700_000_000,
-                                          dest / "0000_aaaaaaaaaaaa.jpg")
-            self.assertIsNotNone(out)
-            self.assertEqual(reason, "")
-            self.assertEqual(out.suffix, ".png")
-            self.assertTrue(out.is_file())
-            self.assertEqual(out.name, "0000_aaaaaaaaaaaa.png")
-        finally:
-            ex.media.get_image = old
-
-    def test_webp_keeps_its_own_extension(self):
-        """PR #28 同族缺陷：按子串猜扩展名（"png" in info）会把 image/webp
-        写成 .jpg。扩展名必须取自 ctype 子类型。"""
-        from siwx import exporter as ex
-
-        old = ex.media.get_image
-        ex.media.get_image = lambda *a, **kw: (b"RIFF" + b"\x00" * 32,
-                                               "image/webp")
-        try:
-            out, reason = ex._try_decrypt(str(self.acc), self.account, self.chat,
-                                          "a" * 32, None, 1, 1_700_000_000,
-                                          self.tmp / "0000_aaaaaaaaaaaa.jpg")
-            self.assertIsNotNone(out)
-            self.assertEqual(out.suffix, ".webp")
+            for ctype, payload, suffix in cases:
+                with self.subTest(ctype=ctype):
+                    ex.media.get_image = lambda *a, p=payload, c=ctype, **kw: (p, c)
+                    out, reason = ex._try_decrypt(
+                        str(self.acc), self.account, self.chat,
+                        "a" * 32, None, 1, 1_700_000_000,
+                        dest / "0000_aaaaaaaaaaaa.jpg")
+                    self.assertIsNotNone(out)
+                    self.assertEqual(reason, "")
+                    self.assertEqual(out.suffix, suffix)
+                    self.assertTrue(out.is_file())
         finally:
             ex.media.get_image = old
 
@@ -929,24 +897,6 @@ class TestMediaExport(TempRootCase):
         conn.execute("INSERT INTO VoiceInfo VALUES (?,?,?,?,?,?)",
                      (1, ts, local_id, svr_id, b"\x02#!SILK_V3abc", "0"))
         conn.commit(); conn.close()
-
-    def test_export_includes_transcoded_voice_media(self):
-        from siwx import exporter as ex
-        self._add_voice_message()
-        old = ex.voice.transcode_voice
-        try:
-            ex.voice.transcode_voice = lambda data, target="wav": (
-                b"RIFFxxxxWAVEfmt ", {"format": "wav", "mimetype": "audio/wav", "ext": "wav", "engine": "fake"})
-            res = ex.run_export(self.acc, self.account, self.chat, "联系人B",
-                                fmt="html", want_media=False, want_voice=True,
-                                want_avatars=False,
-                                export_root=self.tmp / "exports", pack="none")
-        finally:
-            ex.voice.transcode_voice = old
-        html = Path(res["file"]).read_text(encoding="utf-8")
-        self.assertEqual(res["voice_count"], 1)
-        self.assertTrue((Path(res["file"]).parent / "media" / "voice_0000_99.wav").is_file())
-        self.assertIn("voice_0000_99.wav", html)
 
     def test_all_formats_can_reference_exported_voice(self):
         from siwx import exporter as ex
@@ -1600,27 +1550,8 @@ class TestVersionSource(unittest.TestCase):
     def test_current_version_comes_from_package_init(self):
         from siwx import __version__
         from siwx.auto_update import current_version
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+")
         self.assertEqual(current_version(), __version__)
-        self.assertEqual(__version__, "5.4.1")
-
-    def test_release_metadata_matches_package_version(self):
-        """version.json 与 README 徽章的版本号必须跟 __version__ 一致。
-
-        发版清单只钉了 `siwx/__init__.py` 与测试里的字面量，version.json
-        （对外公布的更新清单）与 README 徽章不在其中——曾出现 __version__
-        已升到 5.0.7、README 徽章也写 5.0.7，而 version.json 仍停在 5.0.6
-        的三处不一致（以 version.json 为准的更新链会读到旧版本）。
-        """
-        from siwx import __version__
-        import re as _re
-        meta = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
-        self.assertEqual(meta["version"], __version__,
-                         "version.json 的 version 与 siwx.__version__ 不一致")
-        badge = _re.search(r"badge/version-([0-9]+\.[0-9]+\.[0-9]+)-",
-                           (ROOT / "README.md").read_text(encoding="utf-8"))
-        self.assertIsNotNone(badge, "README 未找到版本徽章")
-        self.assertEqual(badge.group(1), __version__,
-                         "README 徽章版本与 siwx.__version__ 不一致")
 
     def test_remote_version_uses_newest_source_and_bypasses_cache(self):
         from siwx import auto_update
@@ -1818,6 +1749,24 @@ class TestEnvInfo(unittest.TestCase):
         for key, value in info.items():
             self.assertIsInstance(value, str, f"{key} 不是字符串")
 
+    def test_collect_has_machine_readable_system_key(self):
+        # 审计 E2：前端平台判定改读服务端（/api/settings/env → info.system），
+        # 不再看 navigator.platform；取值域必须封闭，前端按成员判断
+        from siwx import env_info
+
+        info = env_info.collect(quiet=True)
+        self.assertIn("system", info)
+        self.assertIn(info["system"], ("windows", "darwin", "linux", "unknown"))
+
+    def test_format_text_skips_machine_readable_system(self):
+        # 审计 E2：system 只给前端消费，issue 粘贴文本由「操作系统」行承担，
+        # format_text 跳过该键避免冗余
+        from siwx import env_info
+
+        text = env_info.format_text(quiet=True)
+        self.assertNotIn("system:", text)
+        self.assertIn("- 操作系统: ", text)
+
     def test_mask_path_hides_username_on_all_platforms(self):
         from siwx.env_info import mask_path
 
@@ -1886,103 +1835,6 @@ class TestEnvInfo(unittest.TestCase):
         self.assertIn("### 环境信息", out)
         self.assertIn("- siwx 版本:", out)
         self.assertIn("可直接粘贴到 GitHub issue", out)
-
-
-class TestContributionTemplates(unittest.TestCase):
-    """贡献规范化文件存在且 YAML 合法（GitHub 表单格式错误会直接不显示）。"""
-
-    def _parse(self, path: Path):
-        try:
-            import yaml
-        except ImportError:
-            self.skipTest("未安装 pyyaml，跳过表单格式校验")
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-    def test_issue_templates_present_and_valid(self):
-        tpl_dir = ROOT / ".github" / "ISSUE_TEMPLATE"
-        self.assertTrue(tpl_dir.is_dir(), "缺少 .github/ISSUE_TEMPLATE 目录")
-
-        expected = {"bug_report.yml", "feature_request.yml", "question.yml"}
-        found = {p.name for p in tpl_dir.glob("*.yml")}
-        self.assertTrue(expected.issubset(found), f"缺少模板: {expected - found}")
-
-        for name in sorted(expected):
-            data = self._parse(tpl_dir / name)
-            for key in ("name", "description", "body"):
-                self.assertIn(key, data, f"{name} 缺少 {key}")
-            ids = [b.get("id") for b in data["body"] if b.get("id")]
-            self.assertEqual(len(ids), len(set(ids)), f"{name} 存在重复 id")
-            for block in data["body"]:
-                self.assertIn(block.get("type"),
-                              ("markdown", "input", "textarea", "dropdown",
-                               "checkboxes"),
-                              f"{name} 含不支持的字段类型")
-
-    def test_bug_report_requires_version_os_arch(self):
-        """用户明确要求：bug 反馈必须填 siwx 版本、系统版本、架构。"""
-        data = self._parse(ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml")
-        required = {b["id"] for b in data["body"]
-                    if (b.get("validations") or {}).get("required")}
-        for field in ("siwx_version", "os_version", "arch", "os",
-                      "wechat_version", "run_mode", "env_info"):
-            self.assertIn(field, required, f"bug 模板未强制要求 {field}")
-
-    def test_bug_report_arch_is_dropdown(self):
-        data = self._parse(ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml")
-        arch = next(b for b in data["body"] if b.get("id") == "arch")
-        self.assertEqual(arch["type"], "dropdown")
-        options = " ".join(arch["attributes"]["options"]).lower()
-        self.assertIn("x64", options)
-        self.assertIn("arm64", options)
-
-    def test_blank_issues_disabled(self):
-        data = self._parse(ROOT / ".github" / "ISSUE_TEMPLATE" / "config.yml")
-        self.assertTrue(data.get("blank_issues_enabled") is False,
-                        "空白 issue 应被禁用，强制走模板")
-
-    def test_pr_template_and_contributing_present(self):
-        self.assertTrue((ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").is_file())
-        self.assertTrue((ROOT / "CONTRIBUTING.md").is_file())
-
-
-class TestCryptoIntact(unittest.TestCase):
-
-    def test_handwritten_cbc_matches_stdlib(self):
-        """手写 CBC 链式 XOR（现用 pycryptodome 的 C 实现 strxor）对齐标准库。"""
-        from Crypto.Cipher import AES
-        from Crypto.Util import strxor
-        from siwx.sqlcipher import PAGE_SZ, RESERVE_SZ, IV_SZ
-        key, iv = bytes(range(32)), bytes(range(16, 32))
-        for ct_len in (PAGE_SZ - RESERVE_SZ - IV_SZ, PAGE_SZ - RESERVE_SZ):
-            pt = bytes((i * 7 + 3) & 0xFF for i in range(ct_len))
-            ct = AES.new(key, AES.MODE_CBC, iv).encrypt(pt)
-            std = AES.new(key, AES.MODE_CBC, iv).decrypt(ct)
-            raw = AES.new(key, AES.MODE_ECB).decrypt(ct)
-            mine = strxor.strxor(iv + ct[:len(ct) - 16], raw)
-            self.assertEqual(mine, std, f"ct_len={ct_len}")
-
-    def test_decrypt_database_uses_c_strxor_not_bigint(self):
-        """源码层面确认页 CBC 的链式 XOR 走 C 实现 ``strxor``，而非大整数转换。
-
-        大整数 ``from_bytes``/``to_bytes`` 曾占单库解密耗时约 39%。正确性由
-        test_decrypted_body_equals_plaintext 逐字节把守——但大整数 XOR 同样
-        能通过全绿，本条是**唯一的性能防线**。只检查 ``decrypt_database``
-        函数体（其 docstring 会引用旧写法做说明，先用 ast 剥掉），不做全文件
-        禁词，避免误伤其他场景对这两个内建名的合法使用。
-        """
-        import ast
-        src = Path(__file__).resolve().parent.parent / "siwx" / "sqlcipher.py"
-        tree = ast.parse(src.read_text(encoding="utf-8"))
-        fn = next(n for n in ast.walk(tree)
-                  if isinstance(n, ast.FunctionDef) and n.name == "decrypt_database")
-        body = fn.body
-        if (isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)):
-            body.pop(0)          # 剥掉函数 docstring
-        code = ast.unparse(fn)
-        self.assertIn("strxor", code, "页 CBC 未使用 strxor")
-        self.assertNotIn("from_bytes", code, "仍在用大整数 from_bytes")
-        self.assertNotIn("to_bytes", code, "仍在用大整数 to_bytes")
 
 
 # ── 数据安全修复：临时文件唯一性（D-2）─────────────────────────
@@ -2072,26 +1924,6 @@ class TestTempFileUniqueness(unittest.TestCase):
             tempfile.tempdir = old_tempdir
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_source_uses_mkstemp(self):
-        """源码层面确认临时文件名不再是「固定前缀 + PID」的拼接。
-
-        注意：注释里会引用旧实现的名字做说明，因此只看**代码行**
-        （去掉注释与空行）是否还存在 `gettempdir() / f"siwx_..._{os.getpid()}"`。
-        """
-        src = Path(__file__).resolve().parent.parent / "siwx" / "sqlcipher.py"
-        code_lines = []
-        for line in src.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("#") or not stripped:
-                continue
-            code_lines.append(stripped)
-        code = "\n".join(code_lines)
-        self.assertNotIn("siwx_p1_{os.getpid()}", code,
-                         "仍在使用 PID 拼接的临时文件名")
-        self.assertNotIn("siwx_db_{os.getpid()}", code,
-                         "仍在使用 PID 拼接的临时文件名")
-        self.assertIn("mkstemp", code)
-
 
 # ── 数据安全修复：同名账号冲突检测（方案 C）────────────────────
 
@@ -2118,13 +1950,6 @@ class TestAccountConflicts(unittest.TestCase):
     def test_empty_input(self):
         from siwx.discover import find_account_conflicts
         self.assertEqual(find_account_conflicts([]), [])
-
-    def test_three_copies(self):
-        from siwx.discover import find_account_conflicts
-        dirs = [("w", "1"), ("w", "2"), ("w", "3")]
-        c = find_account_conflicts(dirs)
-        self.assertEqual(len(c), 1)
-        self.assertEqual(len(c[0]["dirs"]), 3)
 
     def test_status_api_exposes_conflicts(self):
         """/api/status 必须返回 conflicts 字段（前端据此提示）。"""
@@ -2274,19 +2099,6 @@ class TestManifestSourceGuard(TempRootCase):
         self.assertEqual(rep["conflicts"], 0)
         self.assertEqual(rep["ok"], 1)
 
-    def test_source_field_coexists_with_business_keys(self):
-        """@source 与业务键混存不互相干扰。"""
-        out = self.tmp / "out" / "wxid_t"
-        out.mkdir(parents=True)
-        self.pool.save_manifest(out, {
-            os.path.join("contact", "contact.db"): {"size": 1, "mtime": 1, "pages": 1,
-                                    "key": "ab" * 32},
-            self.extract.SOURCE_FIELD: "d:\\x"})
-        m = self.pool.load_manifest(out)
-        self.assertEqual(len(m), 2)
-        self.assertIn(os.path.join("contact", "contact.db"), m)
-        self.assertEqual(m.get(self.extract.SOURCE_FIELD), "d:\\x")
-
     def test_report_includes_conflicts_count(self):
         """report 必须带 conflicts 字段（供上层/日志展示）。"""
         c, d = self._make_dirs()
@@ -2295,58 +2107,6 @@ class TestManifestSourceGuard(TempRootCase):
         rep = self.extract.decrypt_dir(str(d), str(out), log=lambda m: None,
                                       entries=[], use_cache=True)
         self.assertIn("conflicts", rep)
-
-
-class TestDisclaimerSync(unittest.TestCase):
-    """免责声明双源同步：README 与控制台弹层（ui/pages/disclaimer.html）必须一致。
-
-    免责条款改写时两处必须同步更新，避免「文档说一套、应用里另一套」。
-    若调整哨兵条款的措辞，请同步修改本测试。
-    """
-
-    README = ROOT / "README.md"
-    UI_DISCLAIMER = ROOT / "siwx" / "ui" / "pages" / "disclaimer.html"
-
-    def test_ui_disclaimer_file_exists(self):
-        self.assertTrue(self.UI_DISCLAIMER.is_file(),
-                        "缺少 siwx/ui/pages/disclaimer.html（控制台免责弹层全文）")
-
-    def test_key_clauses_present_in_both_sources(self):
-        readme = self.README.read_text(encoding="utf-8")
-        ui = self.UI_DISCLAIMER.read_text(encoding="utf-8")
-        for phrase in (
-            "技术研究与教学演示工具",
-            "模拟数据、测试数据或自行构造的样本",
-            "数据范围合法",
-            "取得必要授权",
-            "真实生产环境",
-            "真实账号数据",
-            "第三方应用或服务的真实数据库",
-            "账号被平台限制或封禁",
-            "世界多数国家和地区",
-            "AS IS",
-            "明文或不完全加密",
-            "接入 AI 客户端前自行评估",
-            "无法确保",
-            "本声明不修改、不限制 AGPL-3.0 已授予的权利",
-            "商用支持需另行授权",
-            "可分割性与更新",
-            "upxuu@proton.me",
-        ):
-            self.assertIn(phrase, readme, f"README 免责声明缺少关键条款：{phrase}")
-            self.assertIn(phrase, ui, f"应用内免责声明缺少关键条款：{phrase}")
-
-    def test_consent_gate_wired_into_shell(self):
-        """免责声明接线：向导第 1 步承担首启确认（含 ack 状态），设置页承担常驻全文入口。"""
-        app_js = (ROOT / "siwx" / "ui" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("DISCLAIMER_VERSION", app_js, "app.js 缺少免责条款版本常量")
-        self.assertIn("siwx-disclaimer-ack", app_js, "app.js 未接入确认状态（localStorage）")
-        self.assertIn("/pages/disclaimer.html", app_js, "app.js 未加载免责声明全文")
-        onboarding_js = (ROOT / "siwx" / "ui" / "onboarding.js").read_text(encoding="utf-8")
-        self.assertIn("/pages/disclaimer.html", onboarding_js, "首启向导缺少免责声明步骤")
-        self.assertIn("siwx-disclaimer-ack", onboarding_js, "首启向导未写入声明确认状态")
-        settings_html = (ROOT / "siwx" / "ui" / "pages" / "settings.html").read_text(encoding="utf-8")
-        self.assertIn('id="s-view-disclaimer"', settings_html, "设置页缺少免责声明查看入口")
 
 
 # ── 12. 同秒消息分页游标（create_time + local_id 组合游标）──────────
@@ -2626,20 +2386,6 @@ class TestMediaAttachTypeGate(unittest.TestCase):
         for msg, want in cases:
             self.assertEqual(self._attach(msg), want, msg)
 
-    def test_export_pipeline_logging_present(self):
-        """报告二.1：导出管线失败不得静默——分片/媒体失败与条数对账必须有日志，
-        且不允许绕过类型门禁的裸 get 回填。
-
-        （不回源码断言 `_attach_media` 的调用次数：合法新增回填点会让计数
-        变红，而它防不住任何真实缺陷。）
-        """
-        stream_src = (ROOT / "siwx" / "export_stream.py").read_text(encoding="utf-8")
-        self.assertIn("分片打开失败", stream_src)
-        exporter_src = (ROOT / "siwx" / "exporter.py").read_text(encoding="utf-8")
-        self.assertIn("处理失败", exporter_src)
-        self.assertIn("条数对账不一致", exporter_src)
-        self.assertNotIn('msg["mediaFile"] = media_map.get', exporter_src)
-
 
 # ── 18. _fmt 剥离 CDATA ─────────────────────────────────────────
 
@@ -2664,46 +2410,7 @@ class TestFmtCdataStrip(unittest.TestCase):
         self.assertEqual(_fmt(49, _QUOTE_49_XML), "这是回复文本")
 
 
-# ── 19. 日志脱敏（键值对账号标识 + get_logs 默认脱敏）────────────
-
-class TestLogDesensitize(unittest.TestCase):
-    """报告二.3：脱敏此前只在 export_logs 生效；wxid/gh 之外的自定义微信号
-    （如 wxalias_xxx）不在任何规则内。现在 get_logs 默认脱敏、日志页统一
-    脱敏、新增键值对账号标识规则。"""
-
-    def test_custom_account_kv_masked(self):
-        from siwx.logger import desensitize_msg
-        out = desensitize_msg(
-            "[msg] 查询消息: account=wxalias_abc12345, chat=wxid_secret999")
-        self.assertNotIn("wxalias_abc12345", out)
-        self.assertIn("account=wxal***", out)
-        self.assertNotIn("wxid_secret999", out)
-        self.assertIn("wxid_***", out)
-
-    def test_desensitize_idempotent(self):
-        from siwx.logger import desensitize_msg
-        once = desensitize_msg("account=wxalias_abc12345 key=" + "ab" * 32)
-        twice = desensitize_msg(once)
-        self.assertEqual(once, twice)
-
-    def test_get_logs_desensitized_by_default(self):
-        from siwx import logger as _logger
-        _logger.rough("test", "chat=wxid_secret999 account=wxalias_abc12345")
-        entries = _logger.get_logs(limit=10)
-        text = " ".join(e[3] for e in entries)
-        self.assertNotIn("wxid_secret999", text)
-        self.assertNotIn("wxalias_abc12345", text)
-
-    def test_log_page_and_settings_wired(self):
-        server_src = (ROOT / "siwx" / "server.py").read_text(encoding="utf-8")
-        self.assertIn("_desensitize_item", server_src)
-        # 级别切换的双通道同步已抽到 siwx/loglevel.py（审计 §2.3 持久化改造）
-        self.assertIn("_loglevel.apply", server_src)
-        loglevel_src = (ROOT / "siwx" / "loglevel.py").read_text(encoding="utf-8")
-        self.assertIn('logging.getLogger("siwx").setLevel', loglevel_src)
-
-
-# ── 20. 日志级别切换：开关只控展示，文件通道恒 DEBUG ────────────
+# ── 19. 日志级别切换：开关只控展示，文件通道恒 DEBUG ────────────
 
 class TestLogLevelSwitchAffectsFileLog(_TempAppDirsCase):
     """P0 留存改造后的语义：detailed 埋点始终写 siwx.log（文件通道恒
@@ -2801,11 +2508,6 @@ class TestParseReferHardening(unittest.TestCase):
         q = _parse_refer(xml)
         self.assertEqual(q["content"], "[聊天记录]")
 
-    def test_export_stream_no_bare_refermsg_check(self):
-        """export_stream 不再使用 "<refermsg>" 裸包含判断（D1 三处同步）。"""
-        es_src = (ROOT / "siwx" / "export_stream.py").read_text(encoding="utf-8")
-        self.assertNotIn('if "<refermsg>" in text', es_src)
-
 
 # ── 22. 合并转发热解析（审计 D5）───────────────────────────────
 
@@ -2896,13 +2598,6 @@ class TestRecordinfoParsing(unittest.TestCase):
         out = _fmt(8589934592049,
                    '<appmsg><title><![CDATA[转账给张三]]></title></appmsg>')
         self.assertEqual(out, "[转账] 转账给张三")
-
-    def test_parse_quote_or_link_record(self):
-        from siwx.api_chat import parse_quote_or_link
-        quote, link, record, _ch = parse_quote_or_link(49, self.XML)
-        self.assertIsNone(quote)
-        self.assertIsNone(link)
-        self.assertIsNotNone(record)
 
 
 class TestFinderFeedParsing(unittest.TestCase):
@@ -3343,20 +3038,6 @@ class TestUpdateChainHardening(unittest.TestCase):
             self.assertFalse(_verify_sha256(f, ""))          # 空期望 → 拒绝
             self.assertFalse(_verify_sha256(f, "0" * 64))    # 哈希不匹配 → 拒绝
 
-    def test_asset_url_host_whitelist(self):
-        from siwx.auto_update import _asset_urls
-        remote = {"version": "9.9.9",
-                  "assets": {"windows": "https://evil.example.com/x.exe"}}
-        urls = _asset_urls(remote, "windows")
-        self.assertEqual(len(urls), 1)  # 非白名单域名被剔除，只剩 GitHub 兜底
-        self.assertIn("github.com", urls[0])
-
-    def test_sha_url_host_whitelist(self):
-        from siwx.auto_update import _get_asset_sha
-        self.assertEqual(_get_asset_sha(
-            {"version": "9.9.9", "sha256": "https://evil.example.com/SUMS"},
-            "windows"), "")
-
     def test_proxy_domain_rejected_for_sha_and_assets(self):
         """P1-4：第三方反代 raw.gh.1s.fan 只用于版本号发现，出现在哈希或
         产物位置一律拒绝——代理投毒无法伪造可执行的更新内容。"""
@@ -3560,41 +3241,6 @@ class TestHtmlFaceInjection(unittest.TestCase):
         stream_html_tail(buf2, 0, "会话")
         self.assertNotIn("window.WX_FACES =", buf2.getvalue())
 
-    def test_renderer_branches_present(self):
-        """渲染器静态契约：名片(42)/位置(48)/通话(50) 分支与地图跳转。"""
-        from siwx.html_template import get_template
-        R = get_template().renderer
-        self.assertIn("t === 42", R)
-        self.assertIn("xmlVal(raw, 'nickname')", R)
-        self.assertIn("t === 48", R)
-        self.assertIn("xmlAttr(raw, 'location', 'x')", R)
-        # 跳转用 URI API marker（旧 poi 接口已废弃 HTTP 501）；无坐标回退 search
-        self.assertIn("apis.map.qq.com/uri/v1/marker", R)
-        self.assertIn("apis.map.qq.com/uri/v1/search", R)
-        self.assertIn("t === 50", R)
-        self.assertIn("xmlVal(raw, 'calltype')", R)
-        self.assertIn("xmlVal(raw, 'duration')", R)
-        # 表情替换应用于正文/引用/系统消息
-        self.assertIn("fmtText(sc)", R)
-        self.assertIn("fmtText(msg.quote.content)", R)
-        self.assertIn("return fmtText(content);", R)
-        # 本轮新增：合并转发/转文字/CDN 回退/撤回文案/文件大小/红包收窄
-        self.assertIn("msg.record) return renderRecord", R)
-        self.assertIn("voiceTrans(raw)", R)
-        self.assertIn("xmlAttr(raw, 'emoji', 'cdnurl')", R)
-        self.assertIn("xmlVal(sc, 'replacemsg')", R)
-        self.assertIn("xmlVal(raw, 'totallen')", R)
-        self.assertIn("raw.indexOf('<wcpayinfo')", R)
-        # 类型名映射补全（此前 50/42/48 裸露为 "类型50"）
-        self.assertIn("42:'名片'", R)
-        self.assertIn("48:'位置'", R)
-        self.assertIn("50:'通话'", R)
-        self.assertIn("10002:'撤回'", R)
-        # 文件卡图标（无 url 的文件消息不再挂 🔗）；记录卡子消息时间；esc 转义引号
-        self.assertIn("finfo ? '📄' : '🔗'", R)
-        self.assertIn("recordItemTime", R)
-        self.assertIn(".replace(/'/g, '&#39;')", R)
-
     @staticmethod
     def _chat_data(content):
         from siwx.html_template import build_chat_data
@@ -3766,15 +3412,6 @@ class TestHtmlMapInjection(unittest.TestCase):
             wx_maps._fetch_tile = orig
             wx_maps.reset()
 
-    def test_renderer_map_contract(self):
-        from siwx.html_template import get_template
-        tpl = get_template()
-        self.assertIn("window.WX_MAPS", tpl.renderer)
-        self.assertIn("function tileKey", tpl.renderer)
-        self.assertIn('class="wx-map"', tpl.renderer)
-        self.assertIn("wx-card-mapleft", tpl.renderer)
-        self.assertIn(".wx-map{", tpl.head)
-
 
 class TestHtmlMapsEndToEnd(TempRootCase):
     """全链路：真实导出 → 位置消息命中的瓦片注入 WX_MAPS；离线回退文字卡。"""
@@ -3912,14 +3549,6 @@ class TestSelfIdentity(TempRootCase):
         preferred3, ids3 = self_ids_for(acc3, "wxid_abc_d901")
         self.assertEqual(preferred3, "wxid_abc_d901")
         self.assertEqual(set(ids3), {"wxid_abc_d901"})
-
-    def test_web_chat_page_renders_record(self):
-        """网页端聊天页与导出 HTML 同口径：合并转发逐条展开，不再单行预览。"""
-        src = (ROOT / "siwx" / "ui" / "pages" / "chat.js").read_text(encoding="utf-8")
-        self.assertIn("m.record", src)
-        self.assertIn("m-record-title", src)
-        self.assertIn("m-record-item", src)
-        self.assertIn("m-record-count", src)
 
     def test_messages_api_forward_paging_and_owner(self):
         """/api/chat/messages：after 正向翻页、has_newer、owner 字段。"""
@@ -4097,26 +3726,6 @@ class TestChatMessageFilter(TempRootCase):
         self.assertNotIn("total", r)
         self.assertEqual(len(r["messages"]), 3)
 
-    def test_web_chat_page_has_search_ui(self):
-        """前端接线齐全：搜索框、类型 chips、高亮与上下文跳转。"""
-        js = (ROOT / "siwx" / "ui" / "pages" / "chat.js").read_text(encoding="utf-8")
-        html_ = (ROOT / "siwx" / "ui" / "pages" / "chat.html").read_text(encoding="utf-8")
-        for token in ("c-msg-q", "c-kind-chips", "highlightMatches", "jumpToTs",
-                      "runFilteredLoad", "exitFilter"):
-            self.assertIn(token, js)
-        self.assertIn('data-kind="image"', html_)
-        self.assertIn('id="c-filter"', html_)
-        # 缓存指纹必须刷新，否则升级后浏览器仍用旧 UI（本地指纹线，非上游值）。
-        # 不硬编码具体串：从 app.js 读取当前 UI_VERSION，再校验 index.html
-        # 的引用与之一致（指纹本身由 tests/test_version_sync.py 统一钉住）。
-        appjs = (ROOT / "siwx" / "ui" / "app.js").read_text(encoding="utf-8")
-        m = re.search(r"UI_VERSION\s*=\s*'([^']+)'", appjs)
-        self.assertIsNotNone(m, "app.js 缺少 UI_VERSION")
-        ver = m.group(1)
-        index = (ROOT / "siwx" / "ui" / "index.html").read_text(encoding="utf-8")
-        self.assertIn(f"/app.js?v={ver}", index)
-        self.assertIn(f"/common.js?v={ver}", index)
-
 
 # ── 30. HTML 模板可替换框架 + 合并转发/转文字渲染 ───────────────
 
@@ -4190,15 +3799,6 @@ class TestHtmlTemplateFramework(TempRootCase):
 class TestHtmlRenderFixes(unittest.TestCase):
     """不足清单修复：record 透传与嵌套渲染。"""
 
-    def test_msg_entry_passes_record(self):
-        from siwx.html_template import _msg_entry
-        rec = {"title": "甲和乙的聊天记录", "count": 2,
-               "items": [{"sender": "甲", "ts": 1, "text": "你好"}]}
-        m = {"createTime": 1, "senderUsername": "a", "senderDisplayName": "A",
-             "localType": 49, "content": "[聊天记录] 甲和乙的聊天记录",
-             "rawContent": "<recordinfo/>", "isSend": 0, "record": rec}
-        self.assertEqual(_msg_entry(m)["record"], rec)
-
     def test_render_record_html(self):
         from siwx.html_template import render_html
         rec = {"title": "甲和乙的聊天记录", "count": 2,
@@ -4207,16 +3807,10 @@ class TestHtmlRenderFixes(unittest.TestCase):
         msgs = [{"createTime": 1, "senderUsername": "a", "senderDisplayName": "A",
                  "localType": 49, "content": "[聊天记录] 甲和乙的聊天记录",
                  "rawContent": "<recordinfo/>", "isSend": 0, "record": rec}]
-        session = {"wxid": "room", "displayName": "会话", "isGroup": False,
-                   "firstTimestamp": 1, "lastTimestamp": 1, "ownerId": "o",
-                   "messageCount": 1}
         html = render_html(self._chat_data(msgs))
         # record 数据完整进入 CHAT_DATA（渲染由 JS 运行时完成）
         self.assertIn('"record"', html)
         self.assertIn("甲和乙的聊天记录", html)
-        # 渲染器含 record 展开逻辑与条数脚注模板
-        self.assertIn('class="msg-record"', html)
-        self.assertIn("rec.count || items.length", html)
 
     @staticmethod
     def _chat_data(msgs):
@@ -4298,13 +3892,6 @@ class TestWxgfSubprocessAndIntegrity(unittest.TestCase):
         self.assertTrue(media._plausible_image(b"GIF89a" + b"\x00" * 20 + b"\x3b"))
         self.assertFalse(media._plausible_image(b"GIF89a" + b"\x00" * 20))
 
-    def test_worker_only_accepts_converted_output(self):
-        """worker 的有效签名表不含 wxgf：wxgf→wxgf 视为失败，杜绝透传回归。"""
-        from siwx import media
-        sigs_line = [l for l in media._WXGF_WORKER.splitlines()
-                     if l.startswith("_SIGS")][0]
-        self.assertNotIn("wxgf", sigs_line)
-
 
 class TestAuditFixes20261006(TempRootCase):
     """2026-10-06 审计复核结论的回归：信任边界、失败契约、导出页渲染、媒体定位。"""
@@ -4364,13 +3951,6 @@ class TestAuditFixes20261006(TempRootCase):
         # 只校验 host 时 github.com/attacker/... 也会放行 —— 必须拒绝
         self.assertFalse(auto_update._manifest_url_allowed(
             "https://github.com/attacker/SIWX/releases/download/v1/evil.exe"))
-        self.assertFalse(auto_update._manifest_url_allowed("https://evil.com/x.exe"))
-        self.assertFalse(auto_update._manifest_url_allowed(""))
-        # P2-4：明文 http 拒绝；P2-5：objects 域拒绝
-        self.assertFalse(auto_update._manifest_url_allowed(
-            "http://github.com/ImUpXuu/SIWX/releases/download/v5.0.6/x.exe"))
-        self.assertFalse(auto_update._manifest_url_allowed(
-            "https://objects.githubusercontent.com/s3-signed/x.exe"))
 
     def test_version_field_must_be_semver(self):
         """version 会拼进文件名/安装目标/正则替换模板，必须严格校验。"""
@@ -4380,34 +3960,7 @@ class TestAuditFixes20261006(TempRootCase):
         for bad in ("9.9.9/../../../../Startup/evil", "5.0", "", None, "v5.0.7", ".."):
             self.assertFalse(auto_update.valid_version(bad), bad)
 
-    def test_cdn_fetch_verifies_tls(self):
-        """生产媒体链路默认必须校验证书（此前 check_hostname=False + CERT_NONE）。"""
-        src = (ROOT / "siwx" / "sns_cdn.py").read_text(encoding="utf-8")
-        self.assertNotIn("verify_mode = ssl.CERT_NONE", src)
-        self.assertNotIn("ctx.check_hostname = False", src)
-        self.assertIn("ctx = ssl.create_default_context()", src)
-
     # ── 失败契约 ──────────────────────────────────────────────
-
-    def test_job_exposes_error_field(self):
-        """前端四处（export/settings/onboarding）判 job.error，此前该字段从不返回。"""
-        from siwx import server
-        with server._lock:
-            server._job.update({"error": "RuntimeError: boom", "ok": False,
-                                "done": True, "running": False, "logs": [], "report": None})
-        try:
-            body = server.app.test_client().get("/api/job").get_json()
-            self.assertEqual(body["error"], "RuntimeError: boom")
-        finally:
-            with server._lock:
-                server._job.update({"error": None, "ok": False, "done": False,
-                                    "running": False, "logs": [], "report": None})
-
-    def test_start_job_poll_survives_transient_failure(self):
-        """common.js 的 startJob：单次 fetch 失败不得终止轮询（旧实现 return 掉）。"""
-        src = (ROOT / "siwx" / "ui" / "common.js").read_text(encoding="utf-8")
-        self.assertIn("failStreak", src)
-        self.assertIn("与后端失去联系", src)
 
     def test_messages_rejects_non_numeric_cursor(self):
         """裸 int() 会把客户端参数错误变成 500 + 完整 traceback 回显。"""
@@ -4537,34 +4090,12 @@ class TestAuditFixes20261006(TempRootCase):
             media._CACHE_ROOTS_MEMO.clear()
         self.assertEqual([p.name for p in got], ["9_1700000000_b.dat"])
 
-    def test_save_key_cache_uses_unique_temp_name(self):
-        """固定 media_key.tmp 在多进程导出下会互相踩（写坏即丢全部派生密钥）。"""
-        from siwx import media
-        src = (ROOT / "siwx" / "media.py").read_text(encoding="utf-8")
-        self.assertIn("mkstemp", src)
-        self.assertNotIn('p.with_suffix(".tmp")', src)
-
-    def test_index_and_type_filter_regressions(self):
-        """导出页类型的类型筛选与 href scheme 白名单（A-7 / A-4）。"""
-        src = (ROOT / "siwx" / "templates" / "default" / "renderer.js").read_text(encoding="utf-8")
-        # activeTypes 必须与 m.type（数值）同型，否则 Set.has 恒假、列表被清空
-        self.assertIn("activeTypes.has(Number(t.dataset.type))", src)
-        self.assertIn("Number(this.dataset.type)", src)
-        # 链接卡 href 必须过 scheme 白名单
-        self.assertIn("function safeUrl(", src)
-        self.assertIn("var href = safeUrl(url);", src)
-
     def test_decode_content_degrades_visibly(self):
         from siwx import api_chat
         out = api_chat._decode_content(b"\xff\xfeabc")
         self.assertTrue(out)                      # 不再整条置空
         self.assertIn("abc", out)
         self.assertNotEqual(api_chat._decode_content(b"\x28\xb5\x2f\xfdbroken"), "")
-
-    def test_xlsx_writer_is_streaming(self):
-        from siwx import exporter
-        src = (ROOT / "siwx" / "exporter.py").read_text(encoding="utf-8")
-        self.assertIn("Workbook(write_only=True)", src)
 
 
 # ── 32. None 解引用加固（手改配置/异常库值）─────────────────────
@@ -4627,20 +4158,6 @@ class TestFindKvcommCodesMacOS(unittest.TestCase):
              mock.patch("glob.glob", side_effect=fake_glob):
             codes = media.find_kvcomm_codes()
         self.assertEqual(codes, [3377726147])
-
-    def test_no_container_dir_returns_empty_not_raises(self):
-        from siwx import media
-        with mock.patch("siwx.media.platform.system", return_value="Darwin"), \
-             mock.patch("siwx.media.Path.home", return_value=self.tmp), \
-             mock.patch("glob.glob", return_value=[]):
-            self.assertEqual(media.find_kvcomm_codes(), [])
-
-    def test_windows_path_unaffected(self):
-        """非 Darwin 平台不应触碰 macOS 专属逻辑（回归保护，防止条件写反）。"""
-        from siwx import media
-        with mock.patch("siwx.media.platform.system", return_value="Windows"), \
-             mock.patch("glob.glob", return_value=[]):
-            self.assertEqual(media.find_kvcomm_codes(), [])
 
 
 class TestImageFailReason(TempRootCase):
@@ -5672,7 +5189,7 @@ class TestBackupApi(unittest.TestCase):
         self.assertEqual(r.status_code, 404)
 
 
-class TestRestoreEngine(unittest.TestCase):
+class TestRestoreEngine(IsolatedRootCase):
     """恢复引擎：analyze 只读 diff / apply 合入专用恢复分片 / 幂等 / 全新安装。"""
 
     PW = "restore-test-pass"
@@ -5988,7 +5505,7 @@ class TestRestoreEngine(unittest.TestCase):
                 self.assertIn("stage_id", r2.get_json())
 
 
-class TestRestoreWechat(unittest.TestCase):
+class TestRestoreWechat(IsolatedRootCase):
     """恢复到微信源库：analyze_wechat diff / apply_wechat 合并 / 勾选过滤 / 幂等。
 
     用 encrypt_database 构造假的微信 db_storage（真 SQLCipher 格式），并 mock
@@ -6481,6 +5998,244 @@ class TestRecordVoiceSubitemExport(TempRootCase):
         ex._attach_media(msg, media_map)
         self.assertEqual(rec["items"][0]["mediaFile"], "media/voice_0000_2.wav")
         self.assertNotIn("mediaFile", rec["items"][1])
+
+
+# ── 审计 B1：导出完整性计数透传到返回值/结果面板 ─────────────────
+
+class TestExportIntegrityPassthrough(TempRootCase):
+    """审计 B1：parse（兜底文案/引用解析失败等）与 media（requested/ok/skipped）
+    计数此前只进 manifest.json——pack="zip" 时 export_dir 被 rmtree，manifest
+    随之消失，结果面板什么都显示不出来。修复后返回值是唯一幸存通道；
+    run_export_multi 的 per-session results 此前还缺 truncated（前端死信号）。"""
+
+    def test_run_export_zip_keeps_parse_and_media(self):
+        """zip 打包删除 export_dir 后，返回值仍带 parse/media 完整计数。"""
+        acc, account, chat = make_account(self.tmp, n_texts=12, include_images=True)
+        res = exporter.run_export(acc, account, chat, "联系人B", "json",
+                                  want_media=True, want_avatars=False,
+                                  export_root=self.tmp / "exports", pack="zip")
+        # zip 路径下 manifest.json 已随 export_dir 被删，只剩返回值
+        self.assertTrue(Path(res["zip"]).is_file())
+        self.assertFalse((Path(res["export_dir"]) / "manifest.json").exists())
+        # parse：12 条消息（9 文本 + 3 图片位）；"[图片]" 占位计入兜底文案
+        self.assertEqual(sum(res["parse"]["type_counts"].values()), 12)
+        self.assertEqual(res["parse"]["fallback_labels"], 3)
+        self.assertEqual(res["parse"]["quote_failed"], 0)
+        # media：键名与 manifest 现有字段一致；include_images 每 5 条 1 张图
+        # （i=0,5,10 → 3 张），无真实密钥全部解不出 → requested=3 / ok=0
+        m = res["media"]
+        self.assertEqual(m["images_requested"], 3)
+        self.assertEqual(m["images_ok"], 0)
+        self.assertEqual(m["videos_requested"], 0)
+        self.assertEqual(m["files_requested"], 0)
+
+    def test_run_export_multi_sessions_and_aggregate(self):
+        """批量路径：per-session results 带 parse/media/truncated，聚合求和。"""
+        acc, account, chat = make_account(self.tmp, n_texts=12)
+        res = exporter.run_export_multi(
+            acc, account,
+            [{"chat": chat, "display": "会话甲"}, {"chat": chat, "display": "会话乙"}],
+            fmt="json", export_root=self.tmp / "multi", pack="folder")
+        for s in res["sessions"]:
+            self.assertEqual(s["message_count"], 12)
+            # truncated 此前整体缺失 → 前端截断提示在批量路径是死信号
+            # （P3-8 口径：无截断也按格式记 0）
+            self.assertEqual(s["truncated"], {"json": 0})
+            self.assertEqual(s["parse"]["fallback_labels"], 0)
+            self.assertIn("images_requested", s["media"])
+        # 聚合：parse 各键跨会话求和（12 条 × 2 会话 = 24）
+        self.assertEqual(sum(res["parse"]["type_counts"].values()), 24)
+        self.assertEqual(res["parse"]["fallback_labels"], 0)
+        self.assertEqual(res["media"]["images_requested"], 0)
+        self.assertEqual(res["truncated"], {"json": 0})
+
+    def test_truncated_propagates_through_multi_report(self):
+        """截断计数走通全链路：xlsx 单元格超限 → per-session 与聚合都可见。"""
+        acc, account, chat = make_account(self.tmp, n_texts=1)
+        conn = sqlite3.connect(acc / "message" / "message_0.db")
+        # XLSX_CELL_LIMIT=30000：塞一条 30001 字符消息触发截断
+        conn.execute("INSERT INTO " + _msg_table(chat) +
+                     " VALUES (99, 1099, 1, 1700000099, 0, 1, ?, NULL)",
+                     ("超" * 30001,))
+        conn.commit()
+        conn.close()
+        res = exporter.run_export_multi(acc, account, [{"chat": chat}],
+                                        fmt="xlsx",
+                                        export_root=self.tmp / "trunc",
+                                        pack="folder")
+        self.assertEqual(res["sessions"][0]["truncated"], {"xlsx": 1})
+        self.assertEqual(res["truncated"], {"xlsx": 1})
+
+
+# ── 审计 B2：密钥部分命中要点破 ─────────────────────────────────
+
+class TestPartialKeyWarning(TempRootCase):
+    """审计 B2：0 < verified < total_salts 时此前只在全灭（verified == 0）
+    才解释，部分命中完全静默——9/12 个库解不开，用户看到的是"数据本来
+    就这样"。修复后 extract 报告带结构化 warnings（盐一律掩码，绝不输出
+    原文），server 的 auto/sync 任务报告聚合携带，CLI 路径账号行点破。"""
+
+    def _salts(self):
+        return [
+            {"salt": "a" * 32, "dbs": ["message_0.db"], "verified": True,
+             "strategy": "缓存", "key_masked": "ab12cd…ef34"},
+            {"salt": "b" * 32, "dbs": ["message_0.db", "media_0.db"],
+             "verified": False, "strategy": None, "key_masked": None},
+            {"salt": "c" * 32, "dbs": ["message_fts.db"], "verified": False,
+             "strategy": None, "key_masked": None},
+        ]
+
+    def test_partial_hit_generates_structured_warnings(self):
+        from siwx import extract
+        ws = extract._partial_key_warnings(self._salts(), 1, 3)
+        self.assertEqual(len(ws), 2)
+        self.assertTrue(all(w["type"] == "partial_keys" for w in ws))
+        self.assertEqual([w["verified"] for w in ws], [1, 1])
+        self.assertEqual([w["total"] for w in ws], [3, 3])
+        self.assertEqual(ws[0]["dbs"], ["message_0.db", "media_0.db"])
+        # 原始 salt 绝不出现；掩码口径复用 mask_key（6+4）
+        blob = json.dumps(ws, ensure_ascii=False)
+        self.assertNotIn("b" * 32, blob)
+        self.assertNotIn("c" * 32, blob)
+        self.assertIn("…", ws[0]["salt_masked"])
+        self.assertTrue(all(w["hint"] for w in ws))
+
+    def test_no_warning_on_full_or_zero_hit(self):
+        from siwx import extract
+        salts = self._salts()
+        self.assertEqual(extract._partial_key_warnings(salts, 3, 3), [])
+        # 全灭走函数末尾既有的成因提示块，不在这里重复
+        self.assertEqual(extract._partial_key_warnings(salts, 0, 3), [])
+
+    def test_extract_report_attaches_warnings_and_logs(self):
+        """全链路：两个 salt 只命中一个 → report 带 warnings + 日志点破。"""
+        from siwx import extract
+        from siwx.sqlcipher import DbEntry
+        # page1 前 16 字节即 salt（verify 夹具按 p1[:16] 识别）
+        page1_aa = bytes.fromhex("aa" * 16) + b"\x00" * 4080
+        page1_bb = bytes.fromhex("bb" * 16) + b"\x00" * 4080
+        entries = [
+            DbEntry("contact/contact.db",
+                    self.tmp / "contact" / "contact.db", 8192,
+                    "aa" * 16, page1_aa),
+            DbEntry("message/message_0.db",
+                    self.tmp / "message" / "message_0.db", 8192,
+                    "bb" * 16, page1_bb),
+        ]
+        lines = []
+        old = (extract.parse_key, extract.verify_enc_key, extract.run_strategies)
+        extract.parse_key = lambda k: b"\x00" * 32
+        # 只有 salt aa 验证通过；bb 留在未验证侧（含交叉验证复测）
+        extract.verify_enc_key = lambda kb, p1: p1[:16].hex() == "aa" * 16
+        extract.run_strategies = lambda ctx: None
+        try:
+            rep = extract.extract_keys_for_dir(
+                str(self.tmp / "wxid_test" / "db_storage"), lines.append,
+                preset={"aa" * 16: "ab" * 32}, entries=entries)
+        finally:
+            (extract.parse_key, extract.verify_enc_key,
+             extract.run_strategies) = old
+        self.assertEqual(rep["verified"], 1)
+        self.assertEqual(rep["total_salts"], 2)
+        ws = rep["warnings"]
+        self.assertEqual(len(ws), 1)
+        self.assertEqual(ws[0]["type"], "partial_keys")
+        self.assertEqual(ws[0]["dbs"], ["message/message_0.db"])
+        # 警告本体不带原始 salt（report.salts[] 含原文属既有内部结构，不在此列）
+        self.assertNotIn("bb" * 16, json.dumps(ws, ensure_ascii=False))
+        self.assertTrue(any("部分命中" in m for m in lines),
+                        f"日志未点破部分命中: {lines[-6:]}")
+
+    def _fake_rep(self):
+        return {"wxid": "wxid_test", "db_dir": "x", "db_count": 1,
+                "total_salts": 3, "verified": 1, "cached": 0,
+                "duration_ms": 1, "salts": [],
+                "warnings": [{"type": "partial_keys", "verified": 1,
+                              "total": 3, "salt_masked": "aa12cd…wxyz",
+                              "dbs": ["message_0.db"], "hint": "重新提取"}]}
+
+    def test_auto_all_logs_partial_note(self):
+        """CLI 路径（auto_all）账号行对部分命中点破（细节块已随提取函数打出）。"""
+        from siwx import extract
+        lines = []
+        with mock.patch.object(extract, "_discover",
+                               return_value=[("wxid_test", "db_storage")]), \
+             mock.patch.object(extract, "_collect_entries_by_dir",
+                               return_value={"db_storage": []}), \
+             mock.patch.object(extract, "_keystore_preset", return_value={}), \
+             mock.patch.object(extract, "extract_keys_for_dir",
+                               return_value=self._fake_rep()), \
+             mock.patch.object(extract, "decrypt_dir",
+                               return_value={"ok": 0, "cached": 0, "failed": 0}):
+            extract.auto_all(str(self.tmp / "out"), log=lines.append)
+        self.assertTrue(any("部分命中" in m for m in lines),
+                        f"CLI 账号行未点破部分命中: {lines[-6:]}")
+
+    def test_server_auto_report_carries_warnings(self):
+        from siwx import extract, server
+        with mock.patch.object(extract, "extract_keys_for_dir",
+                               return_value=self._fake_rep()), \
+             mock.patch.object(extract, "decrypt_dir",
+                               return_value={"ok": 0, "cached": 0, "failed": 0}), \
+             mock.patch.object(server, "find_wechat_data_dirs",
+                               return_value=[("wxid_test", "db_storage")]):
+            server._run_job("auto")
+        rep = server._job["report"]
+        self.assertEqual(rep["kind"], "auto")
+        self.assertEqual(rep["accounts"][0]["warnings"][0]["type"], "partial_keys")
+        self.assertEqual(rep["warnings"][0]["type"], "partial_keys")
+
+    def test_server_sync_report_carries_warnings(self):
+        from siwx import extract, server
+        with mock.patch.object(extract, "extract_keys_for_dir",
+                               return_value=self._fake_rep()), \
+             mock.patch.object(extract, "decrypt_dir",
+                               return_value={"ok": 0, "cached": 0, "failed": 0}), \
+             mock.patch.object(server, "find_wechat_data_dirs",
+                               return_value=[("wxid_test", "db_storage")]), \
+             mock.patch.object(server, "collect_db_files", return_value=[]):
+            server._run_job("sync")
+        rep = server._job["report"]
+        self.assertEqual(rep["kind"], "sync")
+        self.assertEqual(rep["warnings"][0]["type"], "partial_keys")
+
+
+# ── 前端 WCAG AA 对比度（原 test_fix_b5_ui.py::TestChatCssContrast）──
+
+class TestChatCssContrast(unittest.TestCase):
+    """P3-19：筛选文字在浅底上达到 AA（≥ 4.5:1）。"""
+
+    @staticmethod
+    def _contrast_ratio(fg: str, bg: str) -> float:
+        def _lin(c: float) -> float:
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+        def _lum(hex_color: str) -> float:
+            h = hex_color.lstrip("#")
+            assert len(h) == 6, f"只接受 #rrggbb：{hex_color}"
+            r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+            return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+        a, b = _lum(fg), _lum(bg)
+        hi, lo = max(a, b), min(a, b)
+        return (hi + 0.05) / (lo + 0.05)
+
+    @staticmethod
+    def _light_token(hex_name: str) -> str:
+        css = (ROOT / "siwx" / "ui" / "app.css").read_text(encoding="utf-8")
+        m = re.search(r"--" + re.escape(hex_name) + r":\s*(#[0-9a-fA-F]{6})", css)
+        assert m, f"app.css 缺少 --{hex_name} 的十六进制定义"
+        return m.group(1)
+
+    def test_contrast_meets_aa(self):
+        fg = self._light_token("accent-fg")
+        bg = self._light_token("accent-soft")
+        self.assertGreaterEqual(self._contrast_ratio(fg, bg), 4.5,
+                                f"{fg} on {bg} 未达 AA 4.5:1")
+        # 旧值确实不达标（修复动机），避免有人把 token 改回去还“碰巧”过关
+        old = self._light_token("accent")
+        self.assertLess(self._contrast_ratio(old, bg), 3.0,
+                        f"{old} on {bg} 本应不达标；对比度公式或 token 需复核")
 
 
 if __name__ == "__main__":

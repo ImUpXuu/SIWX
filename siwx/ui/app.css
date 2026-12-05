@@ -608,6 +608,19 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
   background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--radius);
   padding: 10px 12px; margin-bottom: 12px; font-size: 13px; color: var(--warn);
 }
+/* 局域网暴露横幅（审计 A3）：--trust-lan 时常驻页面顶部，警示配色同上 */
+.exposed-banner {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--warn-soft); color: var(--warn);
+  border-bottom: 1px solid var(--warn-line);
+  padding: 8px 16px; font-size: 13px; font-weight: 600;
+}
+.exposed-banner-text { flex: 1; }
+.exposed-banner-close {
+  border: none; background: none; color: inherit; font-size: 16px;
+  cursor: pointer; padding: 0 4px; line-height: 1; flex: none;
+}
+.exposed-banner-close:hover { opacity: .7; }
 .g-check {
   border: 1px dashed var(--line); border-radius: var(--radius); padding: 14px 16px;
   font-size: 13px; background: var(--card); color: var(--text);

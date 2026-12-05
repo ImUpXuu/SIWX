@@ -36,7 +36,7 @@ def _default_event(msg: str) -> None:
     try:
         _media_logger.detailed("media", str(msg), ring=False)
     except Exception:
-        pass
+        pass  # 埋点失败不能反噬主流程（事件钩子尽力而为）
 
 
 # 事件钩子：默认结构化轨；serve 模式下由 server 注入 TUI 双写
@@ -148,7 +148,7 @@ def _tighten_key_perms(p: Path) -> None:
             _media_logger.detailed(
                 "media", f"media_key 权限收紧失败 {p}: {type(e).__name__}: {e}")
         except Exception:
-            pass
+            pass  # 权限收紧埋点失败不必理会，原 OSError 照常上抛
 
 
 def _key_file() -> Path:
@@ -177,7 +177,7 @@ def _load_key_cache() -> dict:
         try:
             _media_logger.detailed("media", f"密钥缓存读取失败: {type(e).__name__}")
         except Exception:
-            pass
+            pass  # 埋点失败不影响按"缓存没坏但密钥不对"返回空
         return {}
 
 
@@ -208,7 +208,7 @@ def _save_key_cache(cache: dict) -> None:
         try:
             os.unlink(tmp_name)
         except OSError:
-            pass
+            pass  # 临时文件清理失败不追：主异常照常上抛
         raise
     _tighten_key_perms(p)
 
@@ -392,7 +392,7 @@ def convert_wxgf(data: bytes):
             try:
                 _media_logger.warn("media", "VoipEngine.dll 未找到，wxgf 将无法转码")
             except Exception:
-                pass
+                pass  # 告警失败不影响按转码失败返回 None
         return None
     for attempt in (1, 2):
         try:
@@ -406,20 +406,20 @@ def convert_wxgf(data: bytes):
                     "media",
                     f"wxgf 转码子进程异常: {type(e).__name__} frozen={frozen}")
             except Exception:
-                pass
+                pass  # 埋点失败不影响继续尝试下一候选
             continue
         if proc.returncode == 0 and proc.stdout:
             try:
                 return base64.b64decode(proc.stdout) or None
             except Exception:
-                pass
+                pass  # stdout 不是合法 base64：按转码失败走下方留痕
         try:
             _media_logger.detailed(
                 "media",
                 f"wxgf 转码失败(第{attempt}次) frozen={frozen} rc={proc.returncode} "
                 f"{len(data)}B stderr={proc.stderr[:120]!r}", ring=False)
         except Exception:
-            pass
+            pass  # 埋点失败不影响重试/返回 None
     return None
 
 
@@ -438,7 +438,7 @@ def decrypt_v2_body(data: bytes, aes_key: bytes, xor_key: int):
         try:
             _media_logger.detailed("media", f"V2解密失败 too-short len={len(data)}")
         except Exception:
-            pass
+            pass  # 埋点失败不影响返回解密失败
         return None, None
     aes_size = struct.unpack("<I", data[6:10])[0]
     if aes_size <= 0 or 15 + aes_size + 16 > len(data):
@@ -446,7 +446,7 @@ def decrypt_v2_body(data: bytes, aes_key: bytes, xor_key: int):
             _media_logger.detailed(
                 "media", f"V2解密失败 bad-aes-size aes_size={aes_size} len={len(data)}")
         except Exception:
-            pass
+            pass  # 埋点失败不影响返回解密失败
         return None, None
     head = AES.new(aes_key, AES.MODE_ECB).decrypt(data[15: 15 + aes_size])
     ext, ctype = _image_sig(head)
@@ -455,7 +455,7 @@ def decrypt_v2_body(data: bytes, aes_key: bytes, xor_key: int):
             _media_logger.detailed(
                 "media", f"V2解密失败 head-not-image head={head[:8].hex()}")
         except Exception:
-            pass
+            pass  # 埋点失败不影响返回解密失败
         return None, None
     tail = data[15 + aes_size + 16: 15 + aes_size + 16 + struct.unpack(
         "<I", data[10:14])[0]]
@@ -479,7 +479,7 @@ def candidate_keys(wxid_full: str):
                 _media_logger.detailed(
                     "media", f"缓存密钥格式非法 wx={clean_wxid(wxid_full)}")
             except Exception:
-                pass
+                pass  # 埋点失败不影响继续从 kvcomm 派生密钥
     for code in find_kvcomm_codes():
         for wx in wxid_key_variants(wxid_full):
             aes = hashlib.md5(f"{code}{wx}".encode()).hexdigest()[:16].encode()
@@ -504,7 +504,7 @@ def resolve_image_path(acc_out_dir: Path, md5: str, wxid: str = None):
             _media_logger.detailed(
                 "media", f"hardlink不可用 db={hl.is_file()} md5_len={len(md5 or '')}")
         except Exception:
-            pass
+            pass  # 埋点失败不影响返回空列表
         return []
     conn = sqlite3.connect(hl)
     try:
@@ -766,7 +766,7 @@ def _finalize(body: bytes, ext: str, ctype: str):
                     event(f"macOS wxgf 转码模块异常，按转码失败处理: "
                           f"{type(e).__name__}: {e}")
                 except Exception:
-                    pass
+                    pass  # 事件回调失败不影响按转码失败处理
             if result:
                 jpeg_body, jpeg_ctype = result
                 return jpeg_body, "jpeg", jpeg_ctype
@@ -830,7 +830,7 @@ def _candidate_failed(src: str, path, e: BaseException, label: str) -> None:
             f"{src}候选异常 {str(name)[:32]}: {type(e).__name__}: {e} ({label})",
             ring=False)
     except Exception:
-        pass
+        pass  # 埋点失败不影响按"候选异常"继续走主流程
 
 
 def get_image(account: str, md5: str, acc_out_dir: Path,
@@ -875,7 +875,7 @@ def get_image(account: str, md5: str, acc_out_dir: Path,
             try:
                 _media_logger.detailed("media", f"wxgf 留档失败: {type(e).__name__}")
             except Exception:
-                pass
+                pass  # 埋点失败不影响返回解密失败
             return None
 
     def _emit(body: bytes, ext: str):
@@ -893,7 +893,7 @@ def get_image(account: str, md5: str, acc_out_dir: Path,
                     "media", f"转码异常 ext={ext}: {type(e).__name__}: {e}",
                     ring=False)
             except Exception:
-                pass
+                pass  # 埋点失败不影响返回解密失败
             return None, None
         if fin is None:
             if ext == "wxgf":
@@ -906,8 +906,7 @@ def get_image(account: str, md5: str, acc_out_dir: Path,
         try:
             _img_cache_put(cache_key, body, ctype)
         except Exception:
-            # 缓存写失败不影响本次返回（缓存是优化，不是结果）
-            pass
+            pass  # 缓存写失败不影响本次返回（缓存是优化，不是结果）
         return body, ctype
 
     # 复用离线全量备份（media_backup.py）已经转码好的结果，优先于现场
@@ -1179,7 +1178,7 @@ def _remember_key(wxid_full: str, aes_key: bytes, xor_key: int) -> None:
             _media_logger.warn("media", f"派生密钥缓存写入失败（本次解密不受影响）: "
                                         f"{type(e).__name__}: {e}")
         except Exception:
-            pass
+            pass  # 埋点失败不影响本次解密
 
 
 def extract_md5_from_xml(text: str):

@@ -951,3 +951,28 @@
 | 422 | 动态 XML 无法解析 |
 | 500 | 服务端错误（如统计失败） |
 | 502 | 上游失败（朋友圈 CDN / 表情下载） |
+
+### reason 枚举
+
+除 HTTP 状态码外，部分端点的错误响应还携带机器可读的 `reason` 字段（配合给人看的中文 `error` 文案），前端据此给出「下一步动作」提示，而不是整段插值展示（审计 E3，设计原型见 `sns_cdn.py`）。
+
+**约定**：新端点的错误响应应携带机器可读 `reason` + 中文 `error`；存量端点改动时顺手补，不批量改历史端点（全仓 `jsonify({"error": ...})` 约 103 处）。
+
+| reason | 含义 | 出现端点 |
+|---|---|---|
+| `empty-url` | 缺少 URL | `GET /api/sns/media`（经 `sns_cdn.fetch_media`） |
+| `not-cdn` | 非 WeChat CDN 域名，拒绝代理 | `GET /api/sns/emoji`、`GET /api/sns/media` |
+| `too-large` | 响应体超过字节上限（审计 D3） | `GET /api/sns/media`（经 `sns_cdn.fetch_media`） |
+| `offsite-redirect` | 重定向落到非微信 CDN 域（审计 D3） | `GET /api/sns/media`（经 `sns_cdn.fetch_media`） |
+| `undecodable` | 下载内容无法识别 / 解密 | `GET /api/sns/media`（经 `sns_cdn.fetch_media`） |
+| `http-<code>` | 上游返回非 200（如 `http-404`——腾讯清理后媒体永久失效，见 `KNOWN_LIMITATIONS.md` §3） | `GET /api/sns/media`（动态值） |
+| `network` | 上游网络失败 | `GET /api/sns/media`（经 `sns_cdn.fetch_media`） |
+| `unknown` | 上游失败兜底 | `GET /api/sns/media`（经 `sns_cdn.fetch_media`） |
+| `no_decoder_on_platform` | wxgf 专有格式本平台无法解码（前端 common.js 据此换文案） | `GET /api/chat/media/image` |
+| `missing_local` | 原图未在本机（从未点开 / 已被微信清理） | `GET /api/chat/media/image` |
+| `decrypt_failed` | 图片解密失败（可重试） | `GET /api/chat/media/image` |
+| `not_on_disk` | 视频文件不在本机（前端显示占位而非无限转圈） | `GET /api/chat/media/video` |
+| `read_failed` | 视频读取意外失败 | `GET /api/chat/media/video` |
+| `chat_allowlist` | 会话不在 MCP 聊天白名单（JSON-RPC error `data.reason`，审计 A2） | MCP `tools/call`（`mcp_server.py`） |
+
+注意：`sns_export.py` 的媒体失败分布、`media_wxgf_macos.py` 的 lldb 转码结果、`api_plugins.py` 的设置项条件说明也用同名 `reason` 字段，但它们是**内部任务报告 / 配置元数据**，不属于本表的 API 错误响应口径。

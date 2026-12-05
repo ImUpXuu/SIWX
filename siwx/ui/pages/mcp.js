@@ -6,6 +6,15 @@ function el(id) { return document.getElementById(id); }
 let pollTimer = null;
 let destroyed = false;   // 存活哨兵：首次拉取的 await 窗口内切页时，拦截定时器建立与 DOM 回写
 
+/** 单个工具开关行（内置与插件工具同形状） */
+function toolRow(t) {
+  return `
+    <label class="m-tool">
+      <input type="checkbox" data-t="${esc(t.name)}" ${t.enabled ? 'checked' : ''}>
+      <div><b>${esc(t.name)}</b><span>${esc(t.description)}</span></div>
+    </label>`;
+}
+
 async function load() {
   try {
     const info = await fetchJSON('/api/mcp/info');
@@ -13,12 +22,17 @@ async function load() {
     el('m-cmd').textContent = `"${cmd.command}" ${cmd.args.join(' ')}`;
     el('m-json').textContent = info.client_config;
     el('m-path').textContent = info.config_path;
+    // 审计 A2：插件工具与内置工具分区展示——插件工具的权限等同插件本身
+    // （任意 Python 执行），必须让用户看清来源区别
+    const builtin = info.tools.filter(t => t.owner !== 'plugin');
+    const plugin = info.tools.filter(t => t.owner === 'plugin');
     el('m-tools').innerHTML = info.tools.length
-      ? info.tools.map(t => `
-      <label class="m-tool">
-        <input type="checkbox" data-t="${esc(t.name)}" ${t.enabled ? 'checked' : ''}>
-        <div><b>${esc(t.name)}</b><span>${esc(t.description)}</span></div>
-      </label>`).join('')
+      ? (builtin.map(toolRow).join('') +
+        (plugin.length ? `
+      <div class="m-plugin-zone">
+        <div class="m-plugin-head">以下工具由插件提供，权限等同插件本身（任意 Python 执行）</div>
+        ${plugin.map(toolRow).join('')}
+      </div>` : ''))
       : '<div class="empty">暂无注册工具</div>';
   } catch (e) {
     el('m-tools').innerHTML = `<div class="empty">${esc(e.message)}</div>`;

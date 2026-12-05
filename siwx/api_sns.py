@@ -523,6 +523,18 @@ def media():
         return jsonify({"error": result["error"], "status": result["status"],
                         "reason": result.get("reason"),
                         "hosts_tried": result.get("hosts_tried")}), result["status"] or 502
+    if result.get("file"):
+        # 审计 D2：超过 MEDIA_INLINE_MAX_BYTES 的大文件不整包 Response——
+        # 整包会把文件按在内存里直到客户端传完。与上方缓存命中的视频路径
+        # 合流，走 send_file(conditional=True) 流式发送（支持 Range/206）。
+        from flask import send_file
+        resp = send_file(result["file"],
+                         mimetype=result["mime"] or "application/octet-stream",
+                         conditional=True)
+        resp.headers["X-SIWX-SNS-Encrypted"] = "1" if result["encrypted"] else "0"
+        resp.headers["X-SIWX-SNS-Cached"] = "0"
+        resp.headers["Cache-Control"] = "private, max-age=86400"
+        return resp
     data = sns_cdn.strip_wechat_tail(result["data"])
     return Response(data, mimetype=result["mime"], headers={
         "X-SIWX-SNS-Encrypted": "1" if result["encrypted"] else "0",

@@ -1,16 +1,65 @@
 /* 设置页 —— 版本与更新 / 数据源管理 / 缓存总览 / 清除 / 隐私与免责声明 */
-import { createDropdown } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { createDropdown } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fetchJSON, copyText, toast, startJob, renderLog, fmtTs } = window.SX;
 
 function el(id) { return id ? document.getElementById(id) : null; }
 
+/* ── 平台判定（审计 E2）：以服务端 /api/settings/env 的 info.system
+ * （windows/darwin/linux）为准，模块级缓存只取一次；端点失败回退
+ * navigator.platform（onboarding 同口径，但页面模块各自持有缓存）。 */
+let _systemPromise = null;
+function serverSystem() {
+  if (!_systemPromise) {
+    _systemPromise = fetchJSON('/api/settings/env')
+      .then(d => {
+        const s = (d.info && d.info.system) || '';
+        return ['windows', 'darwin', 'linux'].includes(s) ? s : '';
+      })
+      .catch(() => '');
+  }
+  return _systemPromise;
+}
+function isWinPlatform() {
+  return serverSystem().then(sys => sys
+    ? sys === 'windows'
+    : /^Win/i.test(navigator.platform || ''));
+}
+
 let logLevelDrop = null;
 const plgChoiceDrop = new Map();   // 挂载元素 → choice 类插件设置的下拉实例
+
+// 审计 D1：两套媒体缓存占用展示（只读，无独立清理入口）
+function fmtMb(b) { return ((b || 0) / 1048576).toFixed(1); }
+
+function mediaCacheRows(mc) {
+  if (!mc) return '';
+  const rows = [];
+  if (mc.chat) {
+    rows.push(`
+      <div class="ov-row">
+        <span>聊天图片缓存（内存）</span>
+        <span class="dim">${fmtMb(mc.chat.bytes)} / ${fmtMb(mc.chat.max_bytes)} MB · ${mc.chat.entries} 张</span>
+        <span class="pill pill-gray">进程内 · 关闭即释放</span>
+      </div>`);
+  }
+  if (mc.sns_media) {
+    rows.push(`
+      <div class="ov-row">
+        <span>朋友圈媒体缓存（磁盘）</span>
+        <span class="dim">${fmtMb(mc.sns_media.bytes)} / ${fmtMb(mc.sns_media.max_bytes)} MB</span>
+        <span class="pill pill-gray">超预算自动淘汰</span>
+      </div>`);
+  }
+  return rows.join('');
+}
 
 async function loadOverview() {
   const box = el('s-overview');
   try {
+    // 审计 E2：DPAPI/明文 JSON 标签按服务端系统判定，不再看浏览器 UA
+    const isWin = await isWinPlatform();
     const o = await fetchJSON('/api/settings/overview');
     const rows = o.outputs.length ? o.outputs.map(x => `
       <div class="ov-row">
@@ -21,10 +70,11 @@ async function loadOverview() {
       : '<div class="empty">还没有解密输出</div>';
     box.innerHTML = `
       <div class="ov-row">
-        <span>密钥库（${/^Win/i.test(navigator.platform || '') ? 'DPAPI 加密' : '明文 JSON 文件'}）</span>
+        <span>密钥库（${isWin ? 'DPAPI 加密' : '明文 JSON 文件'}）</span>
         <span class="dim">${esc(o.keystore.path)}</span>
         <span class="pill pill-green">${o.keystore.count} 条密钥</span>
       </div>
+      ${mediaCacheRows(o.media_cache)}
       ${rows}`;
   } catch (e) {
     box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
@@ -186,23 +236,41 @@ async function loadPluginSettings() {
   const card = el('s-plugins-card');
   const box = el('s-plugins');
   const hint = el('s-plugins-hint');
-  let data;
+  let data, lst;
   try {
-    data = await fetchJSON('/api/plugins/settings');
+    [data, lst] = await Promise.all([
+      fetchJSON('/api/plugins/settings'),
+      fetchJSON('/api/plugins').catch(() => ({ plugins: [] })),
+    ]);
   } catch (e) {
     card.hidden = true;
     return;                      // 插件系统不可用 → 整卡隐藏，不影响宿主
   }
-  const plugins = (data && data.plugins) || [];
-  if (!plugins.length) { card.hidden = true; return; }
+  // 审计 A1：合并加载报告（source/status，含已禁用条目）与设置项列表。
+  // 无设置项的插件（含已禁用）也要显示——否则没有地方看来源、点「启用」。
+  const meta = new Map(((lst && lst.plugins) || []).map(x => [x.name, x]));
+  const seen = new Set();
+  const rows = ((data && data.plugins) || []).map(p => {
+    seen.add(p.plugin);
+    const m = meta.get(p.plugin) || {};
+    return { plugin: p.plugin, version: p.version, description: p.description,
+             items: p.items, source: m.source || '', status: m.status || 'ok' };
+  });
+  for (const m of meta.values()) {
+    if (seen.has(m.name)) continue;
+    rows.push({ plugin: m.name, version: m.version || '', description: '',
+                items: [], source: m.source || '', status: m.status || 'ok' });
+  }
+  if (!rows.length) { card.hidden = true; return; }
 
   card.hidden = false;
-  const total = plugins.reduce((n, p) => n + p.items.length, 0);
-  hint.textContent = `${plugins.length} 个插件 · ${total} 项配置`;
+  const total = rows.reduce((n, p) => n + p.items.length, 0);
+  hint.textContent = `${rows.length} 个插件 · ${total} 项配置`;
 
   box.innerHTML = `
+    <div class="plg-risk">⚠ 插件以你的系统权限执行任意 Python 代码——只安装你信任来源的插件</div>
     <div id="s-plugins-list">
-      ${plugins.map(p => {
+      ${rows.map(p => {
         // 按 group 归组，保留声明顺序
         const groups = [];
         p.items.forEach(it => {
@@ -211,14 +279,22 @@ async function loadPluginSettings() {
           if (!bucket) { bucket = { name: g, items: [] }; groups.push(bucket); }
           bucket.items.push(it);
         });
+        const disabled = p.status === 'disabled';
+        const statusPill = disabled
+          ? '<span class="pill pill-amber">已禁用 · 重启生效</span>'
+          : (p.status === 'error' ? '<span class="pill pill-gray">加载失败</span>' : '');
         return `
-        <div class="plg-block">
+        <div class="plg-block${disabled ? ' plg-disabled' : ''}">
           <div class="plg-head">
             <b>${esc(p.plugin)}</b>
             <span class="pill pill-gray">v${esc(p.version || '?')}</span>
+            ${statusPill}
             <span class="dim">${esc(p.description || '')}</span>
+            <span class="dim plg-src" title="${esc(p.source || '')}">${esc(p.source || '来源未知')}</span>
+            <button class="btn btn-sm" data-plg-toggle="${esc(p.plugin)}"
+                    data-plg-action="${disabled ? 'enable' : 'disable'}">${disabled ? '启用' : '禁用'}</button>
           </div>
-          ${groups.map(g => `
+          ${p.items.length ? groups.map(g => `
             ${groups.length > 1 ? `<div class="plg-group">${esc(g.name)}</div>` : ''}
             <div class="s-actions">
               ${g.items.map(it => `
@@ -228,14 +304,35 @@ async function loadPluginSettings() {
                   ${it.help ? `<span class="dim">${esc(it.help)}</span>` : ''}
                   ${pluginControl(p.plugin, it)}
                 </div>`).join('')}
-            </div>`).join('')}
+            </div>`).join('')
+          : '<div class="dim" style="font-size:12px">该插件未提供设置项</div>'}
+          ${p.items.length ? `
           <div class="s-inline plg-save-row">
             <button class="btn btn-primary" data-plg-save="${esc(p.plugin)}">保存</button>
             <span class="dim" data-plg-status="${esc(p.plugin)}"></span>
-          </div>
+          </div>` : ''}
         </div>`;
       }).join('')}
     </div>`;
+
+  // 审计 A1：禁用/启用 → 改名端点（重启生效），成功后刷新列表 + toast
+  box.querySelectorAll('[data-plg-toggle]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.plgToggle;
+      const disable = btn.dataset.plgAction !== 'enable';
+      btn.disabled = true;
+      try {
+        const r = await fetchJSON(
+          `/api/plugins/${encodeURIComponent(name)}/${disable ? 'disable' : 'enable'}`,
+          { method: 'POST' });
+        toast(r.note || (disable ? '已禁用，重启后生效' : '已启用，重启后生效'));
+        await loadPluginSettings();          // 刷新列表（重新渲染后按钮已换新）
+      } catch (e) {
+        toast((disable ? '禁用' : '启用') + '失败：' + e.message, true);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    });
+  });
 
   // choice 类插件配置水合为自绘下拉
   box.querySelectorAll('.sxw-mount[data-type="choice"]').forEach(mount => {
@@ -303,6 +400,17 @@ async function loadPluginSettings() {
 let dsRunning = false;
 let dsStop = null;                 // startJob 的 stop 句柄，destroy 时停掉轮询
 
+/* 审计 E1：darwin 上提取失败 / 0 命中时在结果区追加「60 秒窗口」点破。
+ * 已拍板不做倒计时条（YAGNI）。job.error 是自由文本、无法表达 0 命中，
+ * 失败分支 darwin 一律附加；0 命中走 report.accounts 的 verified==0 精确分支。 */
+function appendMacWindowHint(resBox) {
+  serverSystem().then(sys => {
+    if (sys !== 'darwin' || !resBox || !resBox.isConnected) return;
+    resBox.insertAdjacentHTML('beforeend',
+      '<div class="dim">窗口可能已过：点击「提取并解密」后 60 秒内重新登录微信，重来一次即可</div>');
+  });
+}
+
 function dsBadge(cached, total) {
   if (!total) return '<span class="badge badge-none">无数据</span>';
   if (cached >= total) return `<span class="badge badge-full">缓存 ✓ ${cached}/${total}</span>`;
@@ -367,6 +475,7 @@ async function runExtract(acc, btn) {
           if (job.error) {
             resBox.innerHTML = `<span class="badge badge-none">提取失败：${esc(job.error)}</span>`;
             toast('提取失败：' + job.error, true);
+            appendMacWindowHint(resBox);       // 审计 E1：darwin 失败点破窗口
           } else {
             const accs = (job.report && job.report.accounts) || [];
             const mine = accs.find(a => a.db_dir === acc.db_dir) || accs[0];
@@ -376,6 +485,18 @@ async function runExtract(acc, btn) {
               resBox.innerHTML =
                 `<span class="badge ${full ? 'badge-full' : 'badge-part'}">密钥 ${mine.verified}/${mine.total_salts}</span>` +
                 (dec ? ` <span class="badge badge-full">解密 ${dec.ok} 库（缓存 ${dec.cached || 0}）</span>` : '');
+              // 审计 B2：部分命中要点破——未解密的库对应会话会静默缺失，
+              // 只给徽章用户不会知道原因，必须在旁边说清现象与下一步
+              if (!full && (mine.warnings || []).length) {
+                resBox.innerHTML +=
+                  `<div class="ds-partial-warn">⚠ ${mine.verified}/${mine.total_salts} 命中，` +
+                  `其余库未解密，会话会缺失；在微信中打开对应聊天后点「重新提取」。</div>`;
+                toast(`密钥部分命中 ${mine.verified}/${mine.total_salts}，部分会话会缺失`, true);
+              }
+              // 审计 E1：darwin 0 命中（report 可精确判断）大概率是错过 60 秒窗口
+              if (mine.verified === 0 && (mine.total_salts || 0) > 0) {
+                appendMacWindowHint(resBox);
+              }
             } else {
               resBox.innerHTML = '<span class="badge badge-full">完成</span>';
             }
@@ -503,6 +624,14 @@ export async function init() {
   });
 
   bindDsManual();
+  // 审计 E1：darwin 上把「60 秒窗口」提示常驻在「重新提取」入口上方
+  //（windows 不显示）；loadDatasources 刷新不重建本条，此处只插一次
+  serverSystem().then(sys => {
+    const box = el('s-ds-accounts');
+    if (sys !== 'darwin' || !box) return;
+    if (box.previousElementSibling?.classList.contains('g-macos-hint')) return;
+    box.insertAdjacentHTML('beforebegin', SX.macosKeyWindowHint());
+  });
   loadDatasources();
 
   // ── 日志模式 ──────────────────────────────────────────

@@ -1,7 +1,8 @@
 /* 聊天查看 —— 微信风格气泡 + 时间轴 + 消息选择/复制。
    账号来自全局账号卡（SX.getAccount），本页不再自选；
    复制/提示统一走 SX.copyText / SX.toast；图片交互用事件委托，无内联事件。 */
-import { openMenu, closeMenu } from '/widgets.js?v=2026100601';
+/* widgets.js 是 ESM：静态 import 语法插不了模板串，改用动态 import 带缓存戳 */
+const { openMenu, closeMenu } = await import(`/widgets.js?v=${SX.uiVersion}`);
 
 const { esc, fetchJSON, fmtTs, fmtListTs, copyText, toast, getAccount, go } = window.SX;
 
