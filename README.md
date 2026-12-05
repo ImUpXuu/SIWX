@@ -528,7 +528,7 @@ git push origin v5.0.0
 - 但为实现功能，程序会向下列第三方发起网络请求，可能暴露你的 IP、User-Agent 与所请求的资源标识：
   1. 腾讯 CDN（`qpic.cn` / `qlogo.cn` / `video.qq.com` / `tc.qq.com` 等）：按需拉取朋友圈图片与视频、动画表情；
   2. 腾讯地图服务（`apis.map.qq.com`）：位置消息的瓦片与跳转链接；
-  3. GitHub 及其镜像（`raw.githubusercontent.com`、`raw.gh.1s.fan`）：版本检查、下载更新与更新脚本。
+  3. GitHub 及其镜像（`raw.githubusercontent.com`、`raw.gh.1s.fan`）：应用与条款的版本检查、下载更新与更新脚本。
 - 上述请求不包含聊天正文与数据库密钥，但第三方仍可据此推断使用行为；**请勿将解密后的数据、导出文件或密钥上传至任何不受信任的第三方服务**。
 
 #### 6.3 AI 客户端与 MCP

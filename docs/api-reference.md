@@ -563,6 +563,33 @@
 
 ---
 
+## 条款（免责声明）版本检查
+
+启动时前端调用一次，比对本地内置条款版本与远端 manifest；过时则下载并
+**服务端净化**后落盘到 `data_dir()/legal/`，前端据此要求重新确认。
+
+### `GET /api/legal/check`
+
+**响应**：
+
+```json
+{"local": "20261205", "remote": "20270101", "outdated": true,
+ "error": "", "text_url": "https://raw.githubusercontent.com/ImUpXuu/SIWX/main/siwx/ui/pages/disclaimer.html"}
+```
+
+- 仅允许 `https` + 本仓库 GitHub raw / 既有镜像（路径前缀 `/ImUpXuu/SIWX/`）；
+- manifest（仓库根 `legal.json`）提供 `version` / `text_url` / `sha256`；
+- 离线、镜像失败、sha 不符等一律**静默降级**（`outdated=false` + `error` 说明），
+  不影响启动；
+- `?force=1` 绕过进程内 6 小时缓存。
+
+### `GET /api/legal/text`
+
+返回上次下载并净化的条款片段（`text/html`，仅保留排版标签与纯文本），
+响应头 `X-Legal-Version` 给出对应版本；无缓存时 404。
+
+---
+
 ## 导出
 
 ### `GET /api/export/formats`
