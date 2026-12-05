@@ -2315,17 +2315,23 @@ class TestDisclaimerSync(unittest.TestCase):
         readme = self.README.read_text(encoding="utf-8")
         ui = self.UI_DISCLAIMER.read_text(encoding="utf-8")
         for phrase in (
-            "技术研究与个人数据管理工具",
-            "数据权属合法",
+            "技术研究与教学演示工具",
+            "模拟数据、测试数据或自行构造的样本",
+            "数据范围合法",
             "取得必要授权",
+            "真实生产环境",
+            "真实账号数据",
+            "第三方应用或服务的真实数据库",
             "账号被平台限制或封禁",
             "世界多数国家和地区",
             "AS IS",
             "明文或不完全加密",
             "接入 AI 客户端前自行评估",
+            "无法确保",
             "本声明不修改、不限制 AGPL-3.0 已授予的权利",
             "商用支持需另行授权",
             "可分割性与更新",
+            "upxuu@proton.me",
         ):
             self.assertIn(phrase, readme, f"README 免责声明缺少关键条款：{phrase}")
             self.assertIn(phrase, ui, f"应用内免责声明缺少关键条款：{phrase}")
