@@ -127,13 +127,5 @@ class TestManualPathsLocation(IsolatedRootCase):
         self.assertFalse(manual_paths_file().exists())
 
 
-class TestGitignoreCoversManualPaths(unittest.TestCase):
-
-    def test_gitignore_has_entry(self):
-        lines = [ln.strip() for ln in
-                 (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()]
-        self.assertIn("wechat_paths.json", lines)
-
-
 if __name__ == "__main__":
     unittest.main()

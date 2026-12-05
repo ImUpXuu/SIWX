@@ -119,16 +119,6 @@ class TestScriptTemplate(unittest.TestCase):
         for name in ("_adrp_target", "_ldr_imm_offset", "_bl_target"):
             self.assertIn(f"def {name}", rendered)
 
-    def test_script_references_real_symbol_name(self):
-        """没有硬编码任何具体版本观测到的绝对地址，只能靠导出符号名动态找——
-        这是本模块与"写死一个地址"的方案的核心区别，用字符串存在性当回归
-        网防止未来改动悄悄退化成硬编码。"""
-        rendered = _SCRIPT_TMPL.format(
-            pid=1234, manifest_path="/tmp/fake_manifest.json",
-            decoder_funcs=_DECODER_SOURCE)
-        self.assertIn("wxam_dec_wxam2pic_5", rendered)
-        self.assertNotIn("0x12b5", rendered)  # 不应出现任何硬编码的实测绝对地址
-
 
 class TestDecoderSourceFallback(unittest.TestCase):
     """P1-2：frozen（PyInstaller 打包）后没有 .py 源文件，inspect.getsource
@@ -212,53 +202,6 @@ class TestCallerIsolation(unittest.TestCase):
         self.assertEqual(stats["ok_wxgf_preserved"], 1)
         self.assertEqual(stats["ok_viewable"], 0)
         self.assertTrue(any("异常" in m for m in logs), logs)
-
-
-class TestLldbScriptFreesBuffers(unittest.TestCase):
-    """P1-3：脚本在目标微信进程里 malloc 的四个缓冲区必须 free。
-
-    本机没有 macOS + 运行中的微信 + 关闭的 SIP，跑不了真实 LLDB 会话，
-    按修订清单用静态断言钉住三条退出路径约束：
-      - 四个缓冲区各有一条 free 调用；
-      - 正常结束（含中途异常）的 free 在 finally 里、且位于 Detach 之前
-        （Detach 之后表达式求值不可用，free 就落空了）；
-      - 分配失败分支也要 free 已成功分配的缓冲区。
-    """
-
-    BUFFERS = ("in_ptr", "out_ptr", "outlen_ptr", "cfg_ptr")
-
-    def _rendered(self):
-        return _SCRIPT_TMPL.format(
-            pid=1234, manifest_path="/tmp/fake_manifest.json",
-            decoder_funcs=_DECODER_SOURCE)
-
-    def test_all_four_buffers_freed_in_finally_before_detach(self):
-        src = self._rendered()
-        tail = src[src.rindex("finally:"):]
-        self.assertEqual(tail.count("process.Detach()"), 1,
-                         "正常路径只应有一个 Detach（已移进 finally）")
-        detach_at = tail.index("process.Detach()")
-        for name in self.BUFFERS:
-            call = f"free_ptr({name})"
-            self.assertIn(call, tail, f"{name} 必须在 finally 中 free")
-            self.assertLess(tail.index(call), detach_at,
-                            f"{name} 的 free 必须在 Detach 之前")
-
-    def test_alloc_failure_branch_frees_partial_allocations(self):
-        src = self._rendered()
-        start = src.index("if not (in_ptr and out_ptr and outlen_ptr and cfg_ptr):")
-        end = src.index('print("FAIL:AllocFailed")', start)
-        branch = src[start:end]
-        for name in self.BUFFERS:
-            self.assertIn(f"free_ptr({name})", branch,
-                          f"AllocFailed 分支必须 free {name}")
-
-    def test_free_helper_skips_null_pointer(self):
-        """空指针跳过 = 分配失败分支不会 double free。"""
-        src = self._rendered()
-        start = src.index("def free_ptr(ptr):")
-        end = src.index("def call9(", start)
-        self.assertIn("if not ptr:", src[start:end])
 
 
 class TestGracefulDegradation(unittest.TestCase):

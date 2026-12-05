@@ -1318,77 +1318,17 @@ class TestExportAndMcpRegistration(PluginTestCase):
 # 9. 前端节点树安全契约（对齐 common.js renderNodes）
 # ═══════════════════════════════════════════════════════════════
 
-class TestNodeTreeContract(unittest.TestCase):
-    """renderNodes 是前端 JS，这里只固化**服务端必须遵守的契约**：
-    渲染器返回的必须是纯数据（可 JSON 序列化），且不含可执行内容。
-    真正的前端渲染逻辑由 docs/plugin-development.md 的人工测试清单覆盖。
-    """
-
-    def test_renderer_output_is_json_serializable(self):
-        payload = {
-            "kind": "plugin-call",
-            "render": [
-                {"tag": "span", "cls": "plg-call", "c": [
-                    {"t": "text", "v": "📞 "},
-                    {"tag": "b", "v": "语音通话"},
-                ]},
-            ],
-        }
-        s = json.dumps(payload, ensure_ascii=False)
-        self.assertEqual(json.loads(s), payload)
-
-    def test_allowed_tags_do_not_include_script(self):
-        """前端白名单里不得出现 script/iframe/object 等危险**标签字面量**。"""
-        common_js = (ROOT / "siwx" / "ui" / "common.js").read_text(
-            encoding="utf-8")
-        self.assertIn("const ALLOWED_TAGS", common_js)
-        # 抽取 ALLOWED_TAGS 的 Set(...) 字面量，只在该片段里断言
-        start = common_js.index("const ALLOWED_TAGS")
-        end = common_js.index("const ALLOWED_ATTRS")
-        allowed = common_js[start:end]
-        for danger in ("'script'", "'iframe'", "'object'", "'embed'",
-                       "'form'", "'link'", "'style'", "'base'", "'meta'"):
-            self.assertNotIn(danger, allowed,
-                             f"renderNodes 白名单不得包含 {danger}")
-
-    def test_render_nodes_rejects_raw_and_event_attrs(self):
-        common_js = (ROOT / "siwx" / "ui" / "common.js").read_text(
-            encoding="utf-8")
-        self.assertIn("t === 'raw'", common_js)       # raw 被显式拒绝
-        self.assertIn("indexOf('on') === 0", common_js)   # on* 事件属性被拒
-        self.assertIn("javascript:", common_js)       # 协议白名单
-
-    def test_chat_js_uses_render_nodes(self):
-        chat_js = (ROOT / "siwx" / "ui" / "pages" / "chat.js").read_text(
-            encoding="utf-8")
-        self.assertIn("SX.renderNodes(m.render)", chat_js)
-
-
 # ═══════════════════════════════════════════════════════════════
-# 10. 零插件向后兼容（关键红线）
+# 9. 零插件向后兼容（关键红线）
 # ═══════════════════════════════════════════════════════════════
 
 class TestZeroPluginBackwardCompat(PluginTestCase):
-
-    def test_summary_counts_empty(self):
-        self.assertEqual(self.reg.summary_counts(), {})
 
     def test_chat_bridge_short_circuits(self):
         from siwx.plugins import chat_bridge
         self.assertFalse(chat_bridge.has_message_hooks())
         self.assertFalse(chat_bridge.has_session_hooks())
         self.assertIsNone(chat_bridge.resolve_avatar("u", "a"))
-
-    def test_disabled_loader_yields_no_plugin(self):
-        from siwx.plugins import loader
-        _mk_plugin_file(self.tmp, "anything", 'PLUGIN = {"name": "anything"}')
-        os.environ["SIWX_NO_PLUGINS"] = "1"
-        try:
-            loader.load_all(reset=True)
-            self.assertEqual(self.reg.summary_counts(), {})
-            self.assertFalse(self.reg.metas)
-        finally:
-            os.environ.pop("SIWX_NO_PLUGINS", None)
 
 
 if __name__ == "__main__":

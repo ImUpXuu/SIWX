@@ -97,7 +97,12 @@ python -m unittest discover -s tests
 
 # 单个测试文件 / 单个用例
 python -m unittest tests.test_regressions
-python -m unittest tests.test_regressions.TestVersionSource
+python -m unittest tests.test_regressions.TestExport
+
+# CI 同款静态门禁（版本号/缓存戳、静默 except、贡献模板）
+python scripts/check_version_consistency.py
+python scripts/check_silent_excepts.py
+python scripts/check_contribution_templates.py
 ```
 
 前端改动请顺带做语法检查。项目没有 `package.json`（不存在 `type=module`），

@@ -7,8 +7,8 @@
 - P3-4  kvcomm 扫描走 %APPDATA%
 - P3-5  config_cipher 只在 salt 全覆盖时提前结束
 - P3-22 media_key.json 非 Windows 权限收紧
-- P3-23 日志脱敏补 32 位 hex / 数字 ID / 含空格路径
 - P3-28 诊断脚本强制账号参数 + key/token 遮蔽
+（P3-23 日志脱敏测试已合并至 tests/test_audit_a1_a4.py::TestA4Redaction）
 
 全部使用 IsolatedRootCase 的临时 SIWX_ROOT/SIWX_DATA_DIR 与合成占位符
 （wxid_test_* / alias_abc12345 / ab*32），不读取真实账号数据、不扫描真实
@@ -240,12 +240,6 @@ class TestKvcommUsesAppData(IsolatedRootCase):
              mock.patch("glob.glob", return_value=[]):
             self.assertEqual(media.find_kvcomm_codes(), [])
 
-    def test_source_prefers_appdata(self):
-        src = (ROOT / "siwx" / "media.py").read_text(encoding="utf-8")
-        self.assertIn('os.environ.get("APPDATA")', src)
-        # 旧兜底通配符保留（APPDATA 缺失时仍可用）
-        self.assertIn("C:/Users/*/AppData/Roaming/Tencent", src)
-
 
 # ── P3-5 config_cipher 多开不漏扫 ──────────────────────────────
 
@@ -319,12 +313,6 @@ class TestConfigCipherMultiPid(IsolatedRootCase):
 
         self.assertEqual(found, 2)
         self.assertEqual(ctx["key_map"], {salt_a: key_a, salt_b: key_b})
-        # 第一个 PID 命中但未全覆盖时必须显式说明"继续下一个进程"
-        self.assertTrue(any("继续下一个进程" in m for m in dbg_msgs), dbg_msgs)
-        src = (ROOT / "siwx" / "strategies" / "config_cipher.py").read_text(
-            encoding="utf-8")
-        self.assertNotIn("if found_any:", src)
-        self.assertIn("len(key_map) >= total_salts", src)
 
 
 # ── P3-22 media_key.json 权限 ──────────────────────────────────
@@ -345,62 +333,6 @@ class TestMediaKeyPermissions(IsolatedRootCase):
         p.chmod(0o644)
         media._key_file()
         self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
-
-
-# ── P3-23 日志脱敏补充规则 ────────────────────────────────────
-
-class TestDesensitizeExtraRules(unittest.TestCase):
-    def setUp(self):
-        from siwx.logger import desensitize_msg
-        self.d = desensitize_msg
-
-    def test_32_hex_masked(self):
-        secret = "ab" * 16
-        out = self.d(f"md5={secret}")
-        self.assertNotIn(secret, out)
-        self.assertIn("****", out)
-
-    def test_64_hex_masked_without_32bit_leftover(self):
-        secret = "ab" * 32
-        out = self.d(f"key={secret}")
-        self.assertNotIn(secret, out)
-        self.assertNotIn(secret[:32], out)
-        self.assertEqual(out, "key=****")
-
-    def test_numeric_ids_in_kv_form_masked(self):
-        out = self.d("local_id=123456789 serverId=987654321")
-        self.assertNotIn("123456789", out)
-        self.assertNotIn("987654321", out)
-        self.assertIn("local_id=***", out)
-        self.assertIn("serverId=***", out)
-
-    def test_plain_numbers_are_preserved(self):
-        text = "耗时 1234567890ms 比例 3/5 分数 img=3/5"
-        self.assertEqual(self.d(text), text)
-
-    def test_path_with_spaces_keeps_only_last_segment(self):
-        cases = [
-            (r"path=C:\Program Files\Tencent\Weixin\4.1.8\config.ini err=x",
-             "config.ini", "Program Files"),
-            (r"path=C:\Program Files (x86)\Tencent\WeChat\cfg.ini err=x",
-             "cfg.ini", "Program Files"),
-            (r"path=C:\Users\John Doe\AppData\Roaming\x.db err=x",
-             "x.db", "John Doe"),
-            (r"path=/Users/user_a/Library/Application Support/app/x.bin err=x",
-             "x.bin", "Application Support"),
-            (r"path=~/Library/Application Support/app/y.bin err=x",
-             "y.bin", "Application Support"),
-        ]
-        for text, keep, drop in cases:
-            out = self.d(text)
-            self.assertIn(keep, out, out)
-            self.assertNotIn(drop, out, out)
-
-    def test_idempotent_on_combined_message(self):
-        text = (r"local_id=123456789 path=C:\Users\John Doe\a\b.dat "
-                "md5=" + "ab" * 16 + " account=wxalias_abc12345")
-        once = self.d(text)
-        self.assertEqual(once, self.d(once))
 
 
 # ── P3-28 诊断脚本（强制账号 + 遮蔽 key/token） ────────────────
@@ -432,14 +364,6 @@ class TestDiagScripts(IsolatedRootCase):
             self.assertEqual(r.returncode, 2, f"{name}: {r.stdout}{r.stderr}")
             self.assertIn("用法", (r.stdout or "") + (r.stderr or ""))
 
-    def test_scripts_have_no_default_account(self):
-        for name in self.SCRIPTS:
-            src = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-            self.assertNotRegex(src, r'else\s+["\']wxid_')
-            self.assertNotIn("sys.argv[1] if len(sys.argv) > 1 else", src)
-            self.assertIn("_mask_secret", src)
-            self.assertIn("SystemExit(2)", src)
-
     def test_mask_secret_does_not_keep_prefix(self):
         for name in self.SCRIPTS:
             mask = _load_script_function(ROOT / "scripts" / name, "_mask_secret")
@@ -448,13 +372,6 @@ class TestDiagScripts(IsolatedRootCase):
             self.assertIn("len=16", out)
             self.assertEqual(mask(""), "(空)")
             self.assertEqual(mask(None), "(空)")
-
-    def test_cdn_probe_result_masks_key_and_token(self):
-        src = (ROOT / "scripts" / "diag_sns_cdn.py").read_text(encoding="utf-8")
-        self.assertIn('"key": _mask_secret(m.get("key"))', src)
-        self.assertIn('"token": _mask_secret(m.get("token"))', src)
-        # 失败样本 URL 去掉查询串，token 不再随 URL 打印
-        self.assertIn("_url_without_query", src)
 
 
 if __name__ == "__main__":

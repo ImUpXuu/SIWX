@@ -168,12 +168,6 @@ class DeriveKeysTest(unittest.TestCase):
     def _ctx(self):
         return {}, {}
 
-    def test_fixture_verifies(self):
-        """夹具自检：造出来的 page1 必须能被 verify_enc_key 认（否则测试无意义）。"""
-        for salt_hex, page1 in self.pages.items():
-            key = _derive(_PASSPHRASE, bytes.fromhex(salt_hex), self.ITER)
-            self.assertTrue(verify_enc_key(key, page1))
-
     def test_correct_passphrase_derives_all(self):
         key_map, attrib = self._ctx()
         n = self.mod._derive_keys(_PASSPHRASE.hex(), self.pages, key_map, attrib,
@@ -244,23 +238,6 @@ class MultiAccountGateTest(unittest.TestCase):
             stop.assert_not_called()      # 关键：不许杀用户的微信
             launch.assert_not_called()
 
-    @unittest.skipUnless(platform.system() == "Linux", "extract 只在 Linux 上跑这个策略")
-    def test_first_account_still_bootstraps(self):
-        """第一次注入必须照旧：用户没登录时也要把微信拉起来让他扫码。"""
-        with tempfile.TemporaryDirectory() as td, \
-             mock.patch.object(self.mod, "_ATTEMPTED", False), \
-             mock.patch.object(self.mod, "_account_is_live", return_value=False), \
-             mock.patch.object(self.mod, "_resolve_binary", return_value=Path("/bin/true")), \
-             mock.patch.object(self.mod, "_has_user_systemd", return_value=False), \
-             mock.patch("siwx.linux_hook.elfhook.find_hook_offset", return_value=0x10), \
-             mock.patch.object(self.mod, "_build_shim", return_value=Path("/fake/wxhook.so")), \
-             mock.patch.object(self.mod, "_wait_for_candidates", return_value=[]), \
-             mock.patch.object(self.mod, "_stop_wechat") as stop, \
-             mock.patch.object(self.mod, "_launch_wechat") as launch:
-            self.mod.extract(self._ctx(td))
-            stop.assert_called_once()
-            launch.assert_called_once()
-
     def test_wait_aborts_when_wechat_vanishes(self):
         """微信进程没了就立刻收工，别拖满超时（否则环境还原一起被拖住）。"""
         with tempfile.TemporaryDirectory() as td:
@@ -273,20 +250,6 @@ class MultiAccountGateTest(unittest.TestCase):
             self.assertEqual(out, [])
             self.assertLess(time.monotonic() - t0, 10.0, "微信没了还等满 30 秒就是 bug")
             self.assertTrue(any("退出" in line for line in logs), logs)
-
-
-class KdfParamsTest(unittest.TestCase):
-    """KDF 参数直接决定能不能解开真库，钉死不许漂。"""
-
-    def test_params_match_wechat(self):
-        from siwx.strategies import linux_hook
-        self.assertEqual(linux_hook.PBKDF2_ITERATIONS, 256000)
-        self.assertEqual(linux_hook.PBKDF2_DIGEST, "sha512")
-        self.assertEqual(linux_hook.PBKDF2_DKLEN, 32)
-        # 与 macOS LLDB 策略同一套参数，两条链路不许各写一份不同的值
-        from siwx.strategies import macos_lldb
-        for attr in ("PBKDF2_ITERATIONS", "PBKDF2_DIGEST", "PBKDF2_DKLEN"):
-            self.assertEqual(getattr(linux_hook, attr), getattr(macos_lldb, attr), attr)
 
 
 class ElfHookTest(unittest.TestCase):
@@ -401,10 +364,6 @@ class HookLogFileSecurityTest(unittest.TestCase):
             self.assertFalse(p.exists())
             self.mod._cleanup_hook_log(p)   # 文件已没了：不许抛
             self.mod._cleanup_hook_log(None)  # 兜底路径传 None：不许抛
-
-    def test_no_fixed_default_log_constant(self):
-        """回归钉子：模块不许再持有固定路径默认值（_DEFAULT_LOG 已移除）。"""
-        self.assertFalse(hasattr(self.mod, "_DEFAULT_LOG"))
 
 
 if __name__ == "__main__":

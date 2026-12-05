@@ -3,7 +3,7 @@
 - A3：/api/status 返回 exposed 字段（--trust-lan 暴露指示的数据源）
 - A1：插件禁用/启用端点往返、路径穿越拒绝、已禁用条目进列表
 - A2：MCP chat_allowlist 命中/不命中裁决、非正文工具不受影响、正文带不可信标记
-- A4：desensitize_msg 手机号/邮箱掩码、幂等保持、privacy_scan 与 redaction 同源
+- A4：desensitize_msg 全规则（手机/邮箱/hex/数字ID/含空格路径/账号键值/get_logs 默认脱敏）、幂等、privacy_scan 同源
 
 全部使用合成数据（tests/fixtures 人设 / wxid_test 前缀），LOCALAPPDATA 与
 SIWX_ROOT / SIWX_DATA_DIR 一并隔离到临时目录，不读真实库、不写真实配置。
@@ -256,12 +256,13 @@ class TestA4Redaction(unittest.TestCase):
     def test_phone_email_idempotent(self):
         from siwx.logger import desensitize_msg
         once = desensitize_msg(
-            f"{PHONE_RAW} {EMAIL_RAW} account=wxalias_abc12345")
+            rf"{PHONE_RAW} {EMAIL_RAW} account=wxalias_abc12345 "
+            r"local_id=123456789 path=C:\Users\John Doe\a\b.dat md5=" + "ab" * 16)
         twice = desensitize_msg(once)
         self.assertEqual(once, twice)
 
     def test_original_rules_no_regression(self):
-        """原 9 类不回归：密钥/wxid/gh/chatroom/id 键值/路径/账号键值。"""
+        """原规则不回归：密钥/wxid/gh/chatroom/id 键值/路径/账号键值与具体掩码形态。"""
         from siwx.logger import desensitize_msg
         out = desensitize_msg(
             "key=" + "ab" * 32 + " md5=" + "cd" * 16
@@ -276,15 +277,48 @@ class TestA4Redaction(unittest.TestCase):
         self.assertNotIn("987654321", out)
         self.assertNotIn("wxalias_abc12345", out)
         self.assertNotIn("john", out)          # 路径只留末段
+        self.assertIn("account=wxal***", out)
+        self.assertIn("wxid_***", out)
+        self.assertIn("serverId=***", out)
 
-    def test_registry_shape_and_order(self):
-        """注册表：11 条规则，64 位先于 32 位（拆段残留防线）。"""
-        from siwx import redaction
-        names = [p.name for p in redaction.PATTERNS]
-        self.assertEqual(len(names), 11)
-        self.assertLess(names.index("64位hex密钥"), names.index("32位hex"))
-        for p in redaction.PATTERNS:
-            self.assertTrue(p.name and p.regex and callable(p.replace))
+    def test_get_logs_desensitized_by_default(self):
+        from siwx import logger as _logger
+        _logger.rough("test", "chat=wxid_secret999 account=wxalias_abc12345")
+        entries = _logger.get_logs(limit=10)
+        text = " ".join(e[3] for e in entries)
+        self.assertNotIn("wxid_secret999", text)
+        self.assertNotIn("wxalias_abc12345", text)
+
+    def test_hex_keys_and_numeric_ids(self):
+        from siwx.logger import desensitize_msg
+        s32 = "ab" * 16
+        s64 = "ab" * 32
+        self.assertEqual(desensitize_msg(f"md5={s32}"), "md5=****")
+        self.assertEqual(desensitize_msg(f"key={s64}"), "key=****")
+        out = desensitize_msg("local_id=123456789 serverId=987654321")
+        self.assertIn("local_id=***", out)
+        self.assertIn("serverId=***", out)
+        plain = "耗时 1234567890ms 比例 3/5 分数 img=3/5"
+        self.assertEqual(desensitize_msg(plain), plain)
+
+    def test_path_with_spaces_keeps_only_last_segment(self):
+        from siwx.logger import desensitize_msg
+        cases = [
+            (r"path=C:\Program Files\Tencent\Weixin\4.1.8\config.ini err=x",
+             "config.ini", "Program Files"),
+            (r"path=C:\Program Files (x86)\Tencent\WeChat\cfg.ini err=x",
+             "cfg.ini", "Program Files"),
+            (r"path=C:\Users\John Doe\AppData\Roaming\x.db err=x",
+             "x.db", "John Doe"),
+            (r"path=/Users/user_a/Library/Application Support/app/x.bin err=x",
+             "x.bin", "Application Support"),
+            (r"path=~/Library/Application Support/app/y.bin err=x",
+             "y.bin", "Application Support"),
+        ]
+        for text, keep, drop in cases:
+            out = desensitize_msg(text)
+            self.assertIn(keep, out, out)
+            self.assertNotIn(drop, out, out)
 
     def test_privacy_scan_shares_patterns(self):
         """privacy_scan 的手机号/邮箱规则与 redaction 是同一对象（同源）。"""

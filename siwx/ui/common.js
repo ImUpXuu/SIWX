@@ -1,8 +1,8 @@
 /* stories-in-wx 共享工具（window.SX）—— 页面模块通过它复用，不直接碰 DOM 全局 */
 (function () {
   /* 静态资源缓存戳（页面模块动态 import widgets.js 也共用它）。改了 ui/ 下的
-     js/css 就 +1，并同步 siwx/ui/index.html 的四处 ?v=（tests/test_version_sync.py
-     断言两者一致）。 */
+     js/css 就 +1，并同步 siwx/ui/index.html 的 ?v=（由
+     scripts/check_version_consistency.py 断言一致性）。 */
   const UI_VERSION = '2026110802';
 
   function esc(s) {

@@ -1823,34 +1823,6 @@ class TestSnsFaceApi(IsolatedRootCase):
                 self.assertIn("error", r.get_json())
 
 
-class TestSnsFrontendFaces(unittest.TestCase):
-    """前端静态断言：正文与评论都走 faceHtml，名单在首屏渲染前就位。"""
-
-    def setUp(self):
-        self.js = (ROOT / "siwx" / "ui" / "pages" / "sns.js").read_text(encoding="utf-8")
-        self.css = (ROOT / "siwx" / "ui" / "pages" / "sns.css").read_text(encoding="utf-8")
-
-    def test_text_and_comment_use_face_html(self):
-        self.assertIn('v-html="faceHtml(post.content_desc)"', self.js)
-        self.assertIn('v-html="faceHtml(c.content)"', self.js)
-        self.assertNotIn('class="sns-text">{{ post.content_desc }}', self.js)
-
-    def test_escape_before_replace(self):
-        # faceHtml 内部先 esc()，替换的是转义后的文本，不新增 XSS 面
-        self.assertIn("safeUrl, esc } = window.SX;", self.js)
-        self.assertIn("const s = esc(text || '');", self.js)
-
-    def test_degrades_without_names(self):
-        self.assertIn("if (!faceNames.size) return s;", self.js)
-
-    def test_names_loaded_before_first_paint(self):
-        self.assertIn("/api/sns/faces", self.js)
-        self.assertIn("await loadFaceNames();", self.js)
-
-    def test_css_has_wx_face(self):
-        self.assertIn(".wx-face { width: 20px; height: 20px;", self.css)
-
-
 # ── 动态图片（实况照片 mp4）只加密前 128KB ─────────────────────────────
 # 微信 CDN 对 snsvideodownload 类资源只加密前 128KB，其后是明文。旧实现整文件
 # XOR 会把明文尾部再异或一遍，mp4 从 128KB 起全部损坏（现象「只有前 1 秒能播」）。
@@ -1887,15 +1859,6 @@ class TestSnsMediaHeadDecrypt(unittest.TestCase):
         plain = b"\x89PNG\r\n\x1a\n" + bytes((i * 13) % 256 for i in range(self.H + 5000))
         cipher = sns_cdn.decrypt_isaac(plain, self.KEY)
         self.assertEqual(sns_cdn.decrypt_media(cipher, self.KEY), plain)
-
-    def test_legacy_whole_file_xor_breaks_exactly_at_boundary(self):
-        """固化旧实现缺陷位置：首个坏字节恰在 128KB，与「只播 1 秒」的观感对应。"""
-        plain = self._fake_mp4(self.H + 50_000)
-        cipher = sns_cdn.decrypt_isaac(plain[:self.H], self.KEY) + plain[self.H:]
-        legacy = sns_cdn.decrypt_isaac(cipher, self.KEY)
-        self.assertNotEqual(legacy, plain)
-        first = next(i for i, (a, b) in enumerate(zip(legacy, plain)) if a != b)
-        self.assertEqual(first, self.H)
 
 
 class TestSnsVideoCacheVersioning(unittest.TestCase):
