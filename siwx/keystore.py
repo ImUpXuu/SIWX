@@ -1,8 +1,11 @@
 """密钥库：以 salt 为索引（数据库的真实身份），静止时加密落盘。
 
-Windows 使用 DPAPI（CryptProtectData + 项目熵）；非 Windows（macOS/Linux）
-作为开关兜底降级为明文 JSON——见 MACOS_SUPPORT.md 的差异说明。接口一致：
-load / save / insert / unique_keys / store_path。
+- Windows：DPAPI（CryptProtectData + 项目熵）；
+- macOS：Keychain 保管文件密钥 + AES-256-GCM（格式 `SIWXKEY2`，见
+  `siwx/keystore_macos.py`）；Keychain 不可用（锁定/无 GUI/自检失败）时
+  回退明文 JSON 并告警；
+- Linux：明文 JSON 兜底（0600）——见 MACOS_SUPPORT.md / THREAT_MODEL.md。
+接口一致：load / save / insert / unique_keys / store_path。
 """
 import ctypes
 import json
@@ -23,6 +26,7 @@ _ENTROPY = b"stories-in-wx::keystore::v1"
 _SAVE_LOCK = threading.Lock()
 
 _USE_DPAPI = sys.platform == "win32"
+_IS_MACOS = sys.platform == "darwin"
 
 if _USE_DPAPI:
     _crypt32 = ctypes.windll.crypt32
@@ -43,7 +47,7 @@ if _USE_DPAPI:
     ]
     _crypt32.CryptUnprotectData.restype = ctypes.c_int
 
-    def _protect(data: bytes) -> bytes:
+    def _dpapi_protect(data: bytes) -> bytes:
         buf = ctypes.create_string_buffer(data, len(data))
         ent = ctypes.create_string_buffer(_ENTROPY, len(_ENTROPY))
         blob_in = _DATA_BLOB(len(data), ctypes.cast(buf, ctypes.c_void_p))
@@ -60,7 +64,7 @@ if _USE_DPAPI:
             if blob_out.pbData:
                 _kernel32.LocalFree(ctypes.c_void_p(blob_out.pbData))
 
-    def _unprotect(data: bytes) -> bytes:
+    def _dpapi_unprotect(data: bytes) -> bytes:
         buf = ctypes.create_string_buffer(data, len(data))
         ent = ctypes.create_string_buffer(_ENTROPY, len(_ENTROPY))
         blob_in = _DATA_BLOB(len(data), ctypes.cast(buf, ctypes.c_void_p))
@@ -81,12 +85,68 @@ else:
     _crypt32 = _kernel32 = None
     _DATA_BLOB = None
 
-    def _protect(data: bytes) -> bytes:
-        # 非 Windows（macOS/Linux）：明文 JSON 兜底（见 MACOS_SUPPORT.md）
-        return data
+    def _dpapi_protect(data: bytes) -> bytes:
+        raise OSError("DPAPI 仅 Windows 可用")
 
-    def _unprotect(data: bytes) -> bytes:
-        return data
+    def _dpapi_unprotect(data: bytes) -> bytes:
+        raise OSError("DPAPI 仅 Windows 可用")
+
+
+def _macos_keychain_active() -> bool:
+    """macOS 上 Keychain 加密是否可用（含一次性自检；失败即回退旧行为）。"""
+    if not _IS_MACOS:
+        return False
+    try:
+        from siwx import keystore_macos
+        return keystore_macos.available()
+    except Exception as e:  # 框架加载失败等：回退明文，不阻塞启动
+        _slog.detailed("keystore", f"Keychain 不可用: {type(e).__name__}: {e}")
+        return False
+
+
+def _macos_reason() -> str:
+    try:
+        from siwx import keystore_macos
+        return keystore_macos.unavailable_reason() or "未知原因"
+    except Exception:
+        return "模块加载失败"
+
+
+def _protect(data: bytes) -> bytes:
+    """静止加密入口：Windows DPAPI / macOS Keychain+AES-GCM / 其余明文兜底。
+
+    macOS 没有 DPAPI 等价物，旧实现是明文 JSON（0600）。Keychain 不可用
+    （钥匙串锁定 / 无 GUI 会话 / 自检失败）时回退明文并告警——宁可保持旧行为，
+    也不要把用户卡在「读不出密钥库」的状态。
+    """
+    if _USE_DPAPI:
+        return _dpapi_protect(data)
+    if _IS_MACOS:
+        if _macos_keychain_active():
+            try:
+                from siwx import keystore_macos
+                return keystore_macos.encrypt(data)
+            except Exception as e:
+                _slog.warn("keystore",
+                           f"macOS Keychain 加密失败，回退明文 0600: "
+                           f"{type(e).__name__}: {e}")
+        else:
+            _slog.warn("keystore",
+                       "macOS Keychain 不可用，密钥库暂以明文 0600 落盘"
+                       f"（{_macos_reason()}）")
+    return data
+
+
+def _unprotect(data: bytes) -> bytes:
+    """与 _protect 对称：识别 SIWXKEY2 才走 macOS 解密，旧明文原样返回。"""
+    if _USE_DPAPI:
+        return _dpapi_unprotect(data)
+    if _IS_MACOS:
+        from siwx import keystore_macos
+        if keystore_macos.is_encrypted(data):
+            # 失败抛 OSError → load() 记 warn 并返回空库（与旧读取失败语义一致）
+            return keystore_macos.decrypt(data)
+    return data
 
 
 def store_path() -> Path:
@@ -147,12 +207,24 @@ def load() -> dict:
             _slog.detailed("keystore", f"迁移到 {p} 失败: {e}")
         return store
     try:
-        return json.loads(_unprotect(p.read_bytes()).decode("utf-8"))
+        raw = p.read_bytes()
+        store = json.loads(_unprotect(raw).decode("utf-8"))
     except (OSError, ValueError) as e:
         # 审计 §3.5:136-139（本链路最值得修的一处）：主路径读取失败 = 整个
         # 密钥库静默清零，下次必然全量重收割
         _slog.warn("keystore", f"密钥库读取失败 path={p} err={e}（可尝试备份该文件后重跑）")
         return {}
+    # macOS 一次性迁移：旧版明文 → Keychain 密文（失败保持明文，不丢数据）
+    if _IS_MACOS and store:
+        try:
+            from siwx import keystore_macos
+            if not keystore_macos.is_encrypted(raw) and keystore_macos.available():
+                save(store)
+                _slog.detailed("keystore", "密钥库已迁移为 Keychain 加密格式（SIWXKEY2）")
+        except Exception as e:
+            _slog.detailed("keystore", f"密钥库加密迁移失败（保持明文）: "
+                                      f"{type(e).__name__}: {e}")
+    return store
 
 
 def save(store: dict) -> None:

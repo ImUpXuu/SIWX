@@ -7,7 +7,7 @@
 
 | 数据 | 来源 | 落盘位置 | 敏感级别 |
 |---|---|---|---|
-| SQLCipher 密钥（64 位十六进制） | 微信内存收割 / 密钥库 | 密钥库（Windows DPAPI 加密；非 Windows 明文 0600） | **极高** |
+| SQLCipher 密钥（64 位十六进制） | 微信内存收割 / 密钥库 | 密钥库（Windows DPAPI；macOS Keychain + AES-256-GCM；Linux 明文 0600） | **极高** |
 | 解密后的聊天库（message_*.db 等） | 解密产物 | `output/<wxid>/` | **极高** |
 | 解密媒体（图片/语音） | 解密产物 / CDN | `output/<wxid>/media/` 等导出目录 | 高 |
 | 联系人 / 会话 / 朋友圈 | 解密产物 | `output/<wxid>/` | 高 |
@@ -20,9 +20,11 @@
 1. **微信进程**：密钥收割需要读取微信进程内存（策略链）。这是本项目唯一
    触碰微信进程的环节，只读，不写入、不注入代码。
 2. **本机其他进程**：任何能读 `output/` 的本地进程都能拿到解密库与密钥库。
-   Windows 上密钥库受 DPAPI 保护（绑定当前用户），解密库为**明文**；
-   `media_key.json` 是图片派生密钥的明文缓存（POSIX 权限 0600，Windows 依赖
-   用户目录 ACL，见 §4.4）。
+   Windows 上密钥库受 DPAPI 保护（绑定当前用户）；macOS 上用 Keychain 保管
+   文件密钥再以 AES-256-GCM 加密（`SIWXKEY2`，Keychain 项为
+   `WhenUnlockedThisDeviceOnly`，不随 iCloud/迁移走）；Linux 仍为明文 0600。
+   解密库一律为**明文**；`media_key.json` 是图片派生密钥的明文缓存（POSIX
+   权限 0600，Windows 依赖用户目录 ACL，见 §4.4）。
 3. **macOS 打包版的数据位置**：`keystore.bin`、`media_key.json`、
    `wechat_paths.json`、`log_level.json` 已落在 `data_dir()`（Application
    Support）；但 `logs/`、`output/`、`exports/`、`templates/` 仍跟随
@@ -57,7 +59,7 @@
 | 风险 | 缓解（已实现） | 用户侧缓解 |
 |---|---|---|
 | 解密产物明文常驻磁盘 | 无法避免（导出/查看需要明文） | 用完即删；不要把 `output/` 放进同步盘/备份 |
-| 密钥库非 Windows 明文 | 权限收紧 0600 | 优先在 Windows 上运行解密 |
+| 密钥库 Linux 明文 | 权限收紧 0600；macOS 已改为 Keychain + AES-256-GCM | 优先在 Windows/macOS 上运行解密 |
 | `.siwx_cache.json` 旧版含明文密钥 | 5.0.7 起加载即剥离并重写 | 手动删除旧文件亦可 |
 | `media_key.json` 明文派生密钥 | 非 Windows chmod 0600；Windows 依赖用户目录 ACL（P3-22 决策：本轮不引入 DPAPI） | 不要在共享/多用户机器运行；不再看图时可删除该文件，下次按需重建 |
 | macOS 打包版日志/导出在 .app 内 | 位置与权限见 §2.3；敏感数据文件已移 `data_dir()`（P3-21 决策：本轮不迁移） | 把 .app 放在私有可写目录，或用 `SIWX_ROOT` 指向私有数据目录；卸载前先清理 output/exports |
@@ -86,10 +88,10 @@
    迁移会改变所有既有用户的产物路径与自动更新/备份脚本的假设，需要单独的
    迁移方案与版本窗口。后续项：迁移到 `~/Library/Application Support/
    stories-in-wx` 并把数据目录 chmod 700，附带一次性搬迁与旧路径兼容读取。
-4. **媒体派生密钥存储（P3-22）**：不做 Windows DPAPI，`media_key.json` 仍是
-   明文 JSON；POSIX 收紧到 0600，Windows 依赖 `%LOCALAPPDATA%` 的 ACL。同机
-   同用户进程可读是已被接受的残余风险。后续项：Windows DPAPI / macOS
-   Keychain 封装与迁移。
+4. **媒体派生密钥存储（P3-22）**：`media_key.json` 仍是明文 JSON；POSIX
+   收紧到 0600，Windows 依赖 `%LOCALAPPDATA%` 的 ACL。同机同用户进程可读是
+   已被接受的残余风险。后续项：Windows DPAPI / macOS Keychain 封装与迁移
+   （密钥库本身在 macOS 已用 Keychain + AES-256-GCM，见 `siwx/keystore_macos.py`）。
 
 用户侧缓解对上述各项同样适用：只从官方 Releases 获取程序、核对 SHA-256、
 在个人单用户机器上运行并保持默认仅回环监听；macOS 用户把程序放在私有可写
