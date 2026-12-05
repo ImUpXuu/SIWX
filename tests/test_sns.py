@@ -1696,6 +1696,275 @@ class TestSnsMcp(IsolatedRootCase):
             self.assertTrue(t["description"])
 
 
+# ── 小黄脸（微信内置表情）─────────────────────────────────────────────
+# 朋友圈正文/评论里存的是 `[庆祝]` 这类文本标签，三处出口要一致：
+# 前端 v-html 渲染 /api/sns/face 的图、HTML 导出内联 base64、其余格式留原文。
+
+class TestSnsFaceHtml(unittest.TestCase):
+    """导出侧替换器：只换权威表里的名字，且替换发生在转义之后。"""
+
+    def test_known_face_becomes_inline_img(self):
+        from siwx import sns_export as E
+        html = E._face_html("开工了[庆祝]")
+        self.assertIn('<img class="wx-face"', html)
+        self.assertIn("data:image/png;base64,", html)
+        self.assertIn('alt="[庆祝]"', html)
+        self.assertIn("开工了", html)
+        # 标签只保留在 alt/title（无障碍与鼠标悬停），正文位置不再有 [庆祝]
+        self.assertEqual(html.count("[庆祝]"), 2)
+        self.assertNotIn(">[庆祝]<", html)
+
+    def test_unknown_token_kept_verbatim(self):
+        from siwx import sns_export as E
+        self.assertEqual(E._face_html("抬一手[这是不存在的表情]"),
+                         "抬一手[这是不存在的表情]")
+
+    def test_mixed_only_known_replaced(self):
+        from siwx import sns_export as E
+        html = E._face_html("[微笑]配[瞎写的]")
+        self.assertEqual(html.count("<img"), 1)
+        self.assertIn("[瞎写的]", html)
+
+    def test_escape_happens_before_replace(self):
+        from siwx import sns_export as E
+        html = E._face_html("<script>alert(1)</script>[微笑]")
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn('<img class="wx-face"', html)
+
+    def test_empty(self):
+        from siwx import sns_export as E
+        self.assertEqual(E._face_html(""), "")
+        self.assertEqual(E._face_html(None), "")
+
+    def test_only_used_faces_inlined(self):
+        """只注入用到的图：146 个全量塞进去会让导出文件膨胀近 1MB。"""
+        from siwx import sns_export as E
+        html = E._face_html("[微笑]")
+        self.assertEqual(html.count("data:image/png;base64,"), 1)
+
+
+class TestSnsExportFaces(unittest.TestCase):
+    """导出管线：HTML 内联表情，markdown/json/txt 保持 `[表情名]` 原文。"""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory(prefix="siwx_sns_face_",
+                                                ignore_cleanup_errors=True)
+        self.tmp = Path(self._tmp.name)
+        self.db = self.tmp / "sns" / "sns.db"
+        base = (1700000000 * 1000) << 23
+        _make_sns_db(self.db, [(_to_signed64(base + 1), "wxid_a", "今天[庆祝]真好"),
+                               (_to_signed64(base + 2), "wxid_b", "纯文字动态")])
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_html_export_inlines_face(self):
+        from siwx import sns_export as E
+        r = E.run_sns_export(self.db, fx.DEMO_SELF, fmt="html",
+                             export_root=self.tmp / "out")
+        self.assertTrue(r["ok"], r.get("error"))
+        html = Path(r["file"]).read_text(encoding="utf-8")
+        self.assertIn('<img class="wx-face"', html)
+        self.assertIn("data:image/png;base64,", html)
+        self.assertNotIn(">[庆祝]<", html)     # 正文位置已换成图
+        self.assertEqual(html.count('alt="[庆祝]"'), 1)
+        # 样式随文件自带，离线也能对齐基线
+        self.assertIn(".wx-face{width:20px", html)
+
+    def test_other_formats_keep_token(self):
+        from siwx import sns_export as E
+        for fmt in ("markdown", "json", "txt"):
+            with self.subTest(fmt=fmt):
+                r = E.run_sns_export(self.db, fx.DEMO_SELF, fmt=fmt,
+                                     export_root=self.tmp / "out")
+                self.assertTrue(r["ok"], r.get("error"))
+                text = Path(r["file"]).read_text(encoding="utf-8")
+                self.assertIn("[庆祝]", text)
+                self.assertNotIn("wx-face", text)
+
+
+class TestSnsFaceApi(IsolatedRootCase):
+    """表情接口：名单来自 wx_faces 权威表，单图按名字查表定序号。"""
+
+    @staticmethod
+    def _client():
+        from siwx.server import app
+        return app.test_client()
+
+    def test_faces_lists_authoritative_names(self):
+        from siwx import wx_faces
+        r = self._client().get("/api/sns/faces")
+        self.assertEqual(r.status_code, 200)
+        names = r.get_json()["names"]
+        self.assertEqual(len(names), len(wx_faces.NAMES))
+        self.assertIn("庆祝", names)
+        # 前端按"不带方括号"的名字比对 token
+        self.assertNotIn("[庆祝]", names)
+        self.assertIn("max-age=86400", r.headers.get("Cache-Control", ""))
+
+    def test_face_returns_png(self):
+        c = self._client()
+        for name in ("庆祝", "微笑"):
+            with self.subTest(name=name):
+                r = c.get("/api/sns/face", query_string={"name": name})
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.mimetype, "image/png")
+                self.assertTrue(r.data.startswith(b"\x89PNG"))
+
+    def test_face_rejects_unknown_and_path_like(self):
+        c = self._client()
+        # 名字先查表再定序号，路径穿越串不可能命中
+        for bad in ("", "不存在", "[庆祝]", "../emoji/f000.png", "f000"):
+            with self.subTest(name=bad):
+                r = c.get("/api/sns/face", query_string={"name": bad})
+                self.assertEqual(r.status_code, 404)
+                self.assertIn("error", r.get_json())
+
+
+class TestSnsFrontendFaces(unittest.TestCase):
+    """前端静态断言：正文与评论都走 faceHtml，名单在首屏渲染前就位。"""
+
+    def setUp(self):
+        self.js = (ROOT / "siwx" / "ui" / "pages" / "sns.js").read_text(encoding="utf-8")
+        self.css = (ROOT / "siwx" / "ui" / "pages" / "sns.css").read_text(encoding="utf-8")
+
+    def test_text_and_comment_use_face_html(self):
+        self.assertIn('v-html="faceHtml(post.content_desc)"', self.js)
+        self.assertIn('v-html="faceHtml(c.content)"', self.js)
+        self.assertNotIn('class="sns-text">{{ post.content_desc }}', self.js)
+
+    def test_escape_before_replace(self):
+        # faceHtml 内部先 esc()，替换的是转义后的文本，不新增 XSS 面
+        self.assertIn("safeUrl, esc } = window.SX;", self.js)
+        self.assertIn("const s = esc(text || '');", self.js)
+
+    def test_degrades_without_names(self):
+        self.assertIn("if (!faceNames.size) return s;", self.js)
+
+    def test_names_loaded_before_first_paint(self):
+        self.assertIn("/api/sns/faces", self.js)
+        self.assertIn("await loadFaceNames();", self.js)
+
+    def test_css_has_wx_face(self):
+        self.assertIn(".wx-face { width: 20px; height: 20px;", self.css)
+
+
+# ── 动态图片（实况照片 mp4）只加密前 128KB ─────────────────────────────
+# 微信 CDN 对 snsvideodownload 类资源只加密前 128KB，其后是明文。旧实现整文件
+# XOR 会把明文尾部再异或一遍，mp4 从 128KB 起全部损坏（现象「只有前 1 秒能播」）。
+# 这组用例把边界、旧缺陷位置、以及「图片不受影响」钉死，避免后续再退回整文件解密。
+
+class TestSnsMediaHeadDecrypt(unittest.TestCase):
+    KEY = 1234567890
+    H = sns_cdn.VIDEO_ENC_HEAD
+
+    @staticmethod
+    def _fake_mp4(n: int) -> bytes:
+        head = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2mp41"
+        return head + bytes((i * 37 + 11) % 256 for i in range(n - len(head)))
+
+    def test_video_roundtrip_when_only_head_encrypted(self):
+        plain = self._fake_mp4(self.H + 200_000)
+        cipher = sns_cdn.decrypt_isaac(plain[:self.H], self.KEY) + plain[self.H:]
+        # 前提：密文认不出格式，否则 fetch_media 根本不会走解密分支
+        self.assertIsNone(sns_cdn.detect_mime(cipher)[0])
+        self.assertEqual(sns_cdn.decrypt_media(cipher, self.KEY), plain)
+
+    def test_exactly_head_size_is_fully_encrypted(self):
+        plain = self._fake_mp4(self.H)
+        cipher = sns_cdn.decrypt_isaac(plain, self.KEY)
+        self.assertEqual(sns_cdn.decrypt_media(cipher, self.KEY), plain)
+
+    def test_smaller_than_head_is_fully_encrypted(self):
+        plain = self._fake_mp4(self.H // 2)
+        cipher = sns_cdn.decrypt_isaac(plain, self.KEY)
+        self.assertEqual(sns_cdn.decrypt_media(cipher, self.KEY), plain)
+
+    def test_large_image_still_whole_file_encrypted(self):
+        """图片仍是整文件加密：>128KB 也不能走「头部解密 + 尾部透传」。"""
+        plain = b"\x89PNG\r\n\x1a\n" + bytes((i * 13) % 256 for i in range(self.H + 5000))
+        cipher = sns_cdn.decrypt_isaac(plain, self.KEY)
+        self.assertEqual(sns_cdn.decrypt_media(cipher, self.KEY), plain)
+
+    def test_legacy_whole_file_xor_breaks_exactly_at_boundary(self):
+        """固化旧实现缺陷位置：首个坏字节恰在 128KB，与「只播 1 秒」的观感对应。"""
+        plain = self._fake_mp4(self.H + 50_000)
+        cipher = sns_cdn.decrypt_isaac(plain[:self.H], self.KEY) + plain[self.H:]
+        legacy = sns_cdn.decrypt_isaac(cipher, self.KEY)
+        self.assertNotEqual(legacy, plain)
+        first = next(i for i, (a, b) in enumerate(zip(legacy, plain)) if a != b)
+        self.assertEqual(first, self.H)
+
+
+class TestSnsVideoCacheVersioning(unittest.TestCase):
+    """缓存版本化：旧「整文件 XOR」产物必须失效，新旧命名不能互相命中。"""
+
+    URL = "https://snsvideodownload.qpic.cn/mmsns/demo/0?k=1"
+    KEY = 1234567890
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory(prefix="siwx_sns_vcache_",
+                                                ignore_cleanup_errors=True)
+        self.cache = Path(self._tmp.name)
+        self.stem = sns_cdn.cache_key(self.URL)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_cached_video_file_ignores_legacy_artifact(self):
+        legacy = self.cache / f"{self.stem}.mp4"
+        legacy.write_bytes(b"legacy-broken")
+        self.assertIsNone(sns_cdn.cached_video_file(self.cache, self.URL))
+        fresh = self.cache / f"{sns_cdn.VIDEO_CACHE_TAG}_{self.stem}.mp4"
+        fresh.write_bytes(b"fresh")
+        self.assertEqual(sns_cdn.cached_video_file(self.cache, self.URL), fresh)
+
+    def test_tagged_path_and_read_cached_agree(self):
+        p = sns_cdn.cached_path(self.cache, self.URL, "mp4",
+                                tag=sns_cdn.VIDEO_CACHE_TAG)
+        self.assertEqual(p.name, f"{sns_cdn.VIDEO_CACHE_TAG}_{self.stem}.mp4")
+        p.write_bytes(b"fresh")
+        data, ext, _mime = sns_cdn.read_cached(self.cache, self.URL,
+                                               tag=sns_cdn.VIDEO_CACHE_TAG)
+        self.assertEqual((data, ext), (b"fresh", "mp4"))
+        # 不带 tag 的读取看不到 v2 产物（图片路径保持原命名，互不影响）
+        self.assertIsNone(sns_cdn.read_cached(self.cache, self.URL))
+
+    def test_untagged_cache_invisible_to_tagged_read(self):
+        (self.cache / f"{self.stem}.mp4").write_bytes(b"legacy")
+        self.assertIsNone(sns_cdn.read_cached(self.cache, self.URL,
+                                              tag=sns_cdn.VIDEO_CACHE_TAG))
+
+    def test_fetch_media_redownloads_and_writes_tagged_cache(self):
+        """旧坏缓存存在时必须重下并写成 v2_ 文件，第二次才允许命中缓存。"""
+        from unittest import mock
+        H = sns_cdn.VIDEO_ENC_HEAD
+        plain = TestSnsMediaHeadDecrypt._fake_mp4(H + 40_000)
+        cipher = (sns_cdn.decrypt_isaac(plain[:H], self.KEY)
+                  + plain[H:])
+        (self.cache / f"{self.stem}.mp4").write_bytes(b"legacy-broken")
+        with mock.patch.object(sns_cdn, "fetch", return_value=(cipher, {})):
+            r = sns_cdn.fetch_media(self.URL, key=self.KEY,
+                                    cache_dir=self.cache, hosts=1)
+        self.assertTrue(r["ok"], r.get("error"))
+        self.assertTrue(r["encrypted"])
+        self.assertFalse(r["cached"])
+        self.assertEqual(r["data"], plain)
+        fresh = self.cache / f"{sns_cdn.VIDEO_CACHE_TAG}_{self.stem}.mp4"
+        self.assertTrue(fresh.is_file())
+        self.assertEqual(fresh.read_bytes(), plain)
+        with mock.patch.object(sns_cdn, "fetch",
+                               side_effect=AssertionError("不应重新下载")):
+            r2 = sns_cdn.fetch_media(self.URL, key=self.KEY,
+                                     cache_dir=self.cache, hosts=1)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertTrue(r2["cached"])
+        self.assertEqual(r2["data"], plain)
+
+
 def _to_json_text(obj) -> str:
     import json as _json
     return _json.dumps(obj, ensure_ascii=False)

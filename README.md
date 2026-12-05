@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.3.0-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.4.0-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
@@ -437,6 +437,9 @@ git push origin v5.0.0
 | ----------------------------------------------- | ------------------------- |
 | [ImUpXuu](https://github.com/ImUpXuu)           | 项目作者，核心架构与 Windows 端      |
 | [lcrworld-jtl](https://github.com/lcrworld-jtl) | macOS 端密钥提取，LLDB + PBKDF2 |
+| [autoxxx](https://github.com/autoxxx)           | macOS 微信 4.2 登录页诱饵 KDF 定位与修复（多候选收集） |
+| [noobakong](https://github.com/noobakong)       | 聊天 zstd 解压并发崩溃修复（线程安全串行化） |
+| [ShunKun](https://github.com/ShunKun)           | 朋友圈小黄脸表情渲染、实况视频按需解密 |
 
 ---
 

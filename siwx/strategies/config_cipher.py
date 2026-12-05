@@ -10,10 +10,20 @@ config_ptr+0x88 处对象携带 blob 指针/长度；blob 为固定 32 字节 XO
   ① crib-drag 约束求解 —— 已知 blob 含 x'<L hex>' 结构，穷举起点把
      "该位置必须是 x / ' / hex / '" 变成每残差类 (i%32) 掩码候选集合交集，
      每个候选掩码立即经 HMAC 验证裁决，命中即停（验证引导搜索）。
-  ② ASCII 打分法 —— 无 x' 结构时按可打印占比恢复。
+  ② 已知明文 crib（issue #49）—— 用 WCDB 密码配置里稳定的 PRAGMA 长句
+     反推掩码，长度 ≥32 时可完整约束 32 个残差类；
+  ③ ASCII 打分法 —— 无以上结构时按可打印占比恢复（另有更窄的配置字符集变体）。
+
+issue #49（Windows 微信 4.2.0.53，0/19）：实测链路已走到"取得 42 个配置
+blob"，但内置掩码与旧兜底全部未命中。4.2 同时可能改动配置对象内 blob 指针
+的偏移与 blob 长度上限，故本模块另外做了三点适配：按候选偏移读取 config
+对象（CONFIG_OBJ_OFFSETS）、把 blob 上限放宽到 8KB、掩码求解从"只解
+blobs[0]"改为逐 blob 尝试并带总时间预算；候选提取同时接受无 x'' 包裹的
+裸 hex 长串（4.2 若改了包裹形态仍能取到 key）。
 """
 import re
 import struct
+import time
 
 from siwx import winproc
 from siwx.sqlcipher import verify_enc_key
@@ -23,9 +33,56 @@ CONFIG_XOR_MASK = bytes.fromhex(
     "d2c7442458020000004889442450488b"
     "450048844c2448488944254048584c24"
 )
-CONFIG_BLOB_MAX = 1024
+# 4.1.x 的配置串远小于 1KB；4.2 起可能变长，超限会整条被丢弃（静默漏 key）。
+CONFIG_BLOB_MAX = 8192
+# config 对象内 blob 指针所在偏移。0x88 是 4.1.10~4.1.12 实测值，其余为
+# 4.2 布局漂移时的邻近候选槽位（先试实测值，失败再试邻近，命中即用）。
+CONFIG_OBJ_OFFSETS = (0x88, 0x80, 0x90, 0x78, 0x98)
 CONFIG_LITERAL_RE = re.compile(rb"[xX]'([0-9a-fA-F]{64,192})'")
+# 裸 hex 长串（无 x'' 包裹）：4.2 若只改包裹形态，这条路仍能取到 key。
+# 前后加边界，避免把更长的 hex 串截断成伪 key（截断后 HMAC 必然不过，
+# 但会白跑验证并污染候选计数）。
+HEX_RUN_RE = re.compile(rb"(?<![0-9a-fA-F])([0-9a-fA-F]{64,192})(?![0-9a-fA-F])")
 HEX_ALPHABET = b"0123456789abcdefABCDEF"
+# 配置串的典型字符集：比"可打印"窄得多，掩码打分的选择性更强。
+CONFIG_TEXT_CHARSET = frozenset(
+    b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    b" _=;:,.'\"()-/+*%\n\r\t")
+
+# 掩码求解预算：4.2 上 blob 可能多达数十个，逐 blob 跑 O(n²) crib 会拖垮
+# 任务面板。超预算即停并留下可诊断日志，而不是让"提取"看起来卡死。
+_MASK_SOLVE_BUDGET_S = 8.0
+_CRIB_BLOB_MAX = 2048      # x'' 字面量 crib 只对 ≤2KB 的 blob 跑（O(n²)）
+_BLOB_MIN_LEN = 64         # 更短的 blob 不可能是密码配置
+_SCORING_SLICE = 4096      # 打分只看前 4KB，避免大 blob 拖慢
+
+# 已知明文 crib：WCDB 密码配置里稳定的 PRAGMA 长句（含空格/无空格两种写法）。
+# 长度 ≥32 时单句即可完整约束 32 个残差类；短句由字符集打分补齐。
+KNOWN_PLAINTEXT_TOKENS = (
+    b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;",
+    b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;PRAGMA",
+    b"PRAGMA cipher_hmac_algorithm = HMAC_SHA512;",
+    b"PRAGMA cipher_page_size = 4096;PRAGMA",
+    b"cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;",
+    b"cipher_hmac_algorithm = HMAC_SHA512;",
+    b"PRAGMA cipher_page_size = 4096;",
+    b"PRAGMA kdf_iter = 256000;")
+
+
+def _key_windows(run: str):
+    """在一条 hex 字面量里滑窗产出 (key_hex, embedded_salt_or_None)。
+
+    96 位 = key(64) + salt(32)；更长的串按 32 位步进尝试，末位对齐到尾部。
+    """
+    starts = [0]
+    if len(run) > 96:
+        starts.extend(range(0, len(run) - 63, 32))
+        starts.append(len(run) - 64)
+    for start in dict.fromkeys(starts):
+        if start < 0 or start + 64 > len(run):
+            continue
+        yield (run[start: start + 64],
+               run[start + 64: start + 96] if start + 96 <= len(run) else None)
 
 
 def _u64_from(data: bytes, offset: int) -> int:
@@ -52,21 +109,13 @@ def _blob_key_candidates(blob: bytes):
     seen = set()
     for m in CONFIG_LITERAL_RE.finditer(decoded):
         run = m.group(1).decode("ascii").lower()
-        starts = [0]
-        if len(run) > 96:
-            starts.extend(range(0, len(run) - 63, 32))
-            starts.append(len(run) - 64)
-        for start in dict.fromkeys(starts):
-            if start < 0 or start + 64 > len(run):
-                continue
-            key_hex = run[start: start + 64]
+        for key_hex, embedded in _key_windows(run):
             try:
                 key = bytes.fromhex(key_hex)
             except ValueError:
                 continue
             if not _probable_32_byte_key(key):
                 continue
-            embedded = run[start + 64: start + 96] if start + 96 <= len(run) else None
             item = (key_hex, embedded)
             if item not in seen:
                 seen.add(item)
@@ -74,20 +123,18 @@ def _blob_key_candidates(blob: bytes):
 
 
 def _candidates_from_decoded_generic(decoded: bytes, mask: bytes):
-    """任意掩码解码后的候选提取（ crib 恢复用）。"""
+    """任意掩码解码后的候选提取（crib / 打分恢复用）。
+
+    4.1.x 形态是 x'<64~192 hex>'；4.2 起包裹形态未知，故额外接受"裸 hex
+    长串"，由调用方的 HMAC 验证裁决真伪（验证失败只是白跑一次比对）。
+    """
     out = []
     seen = set()
-    for m in CONFIG_LITERAL_RE.finditer(decoded):
-        run = m.group(1).decode("ascii").lower()
-        starts = [0]
-        if len(run) > 96:
-            starts.extend(range(0, len(run) - 63, 32))
-            starts.append(len(run) - 64)
-        for start in dict.fromkeys(starts):
-            if start + 64 > len(run):
-                continue
-            key_hex = run[start: start + 64]
-            embedded = run[start + 64: start + 96] if start + 96 <= len(run) else None
+    runs = [m.group(1) for m in CONFIG_LITERAL_RE.finditer(decoded)]
+    runs += [m.group(1) for m in HEX_RUN_RE.finditer(decoded)]
+    for raw in runs:
+        run = raw.decode("ascii").lower()
+        for key_hex, embedded in _key_windows(run):
             if (key_hex, embedded) in seen:
                 continue
             seen.add((key_hex, embedded))
@@ -167,40 +214,37 @@ def _crib_masks(blob: bytes, check):
             if not ok:
                 continue
 
-            # 组合展开（全部单解为常态；歧义时按序尝试，check 兜底）
-            combo = [0] * 32
-            if _enumerate(sets, combo, 0, check, blob):
-                return combo
+            # 组合展开（全部单解为常态；歧义时按序尝试，check 兜底）。
+            # 带节点预算，且返回 bytes（旧实现返回 list，调用方 .hex() 会炸）。
+            mask = _enumerate_masks(sets, check)
+            if mask is not None:
+                return mask
     return None
 
 
-def _enumerate(sets, combo, r, check, blob) -> bool:
-    if r == 32:
-        return check(bytes(combo))
-    count = 0
-    for m in sorted(sets[r]):
-        combo[r] = m
-        count += 1
-        if count > 64:
-            break
-        if _enumerate(sets, combo, r + 1, check, blob):
-            return True
-    return False
+def _scoring_mask(blob: bytes, charset=None):
+    """ASCII 打分法：每残差类选使解码 mostly 可打印的掩码字节。
 
-
-def _scoring_mask(blob: bytes):
-    """ASCII 打分法：每残差类选使解码 mostly 可打印的掩码字节。"""
+    charset=None 时按"可打印 ASCII"判定（历史行为，保持兼容）；传入更窄的
+    配置文本字符集时选择性显著更强，用于 4.2 掩码变化后的兜底。
+    只看前 _SCORING_SLICE 字节，避免大 blob 把打分拖慢。
+    """
     if len(blob) < 128:
         return None
+    data = blob[:_SCORING_SLICE]
     mask = bytearray(32)
     for r in range(32):
         best_m, best_score = 0, 0.0
         for m in range(256):
             good = total = 0
-            for p in range(r, len(blob), 32):
-                c = blob[p] ^ m
+            for p in range(r, len(data), 32):
+                c = data[p] ^ m
                 total += 1
-                if c == 0 or c in (9, 10, 13) or 0x20 <= c <= 0x7E:
+                if charset is None:
+                    ok = c == 0 or c in (9, 10, 13) or 0x20 <= c <= 0x7E
+                else:
+                    ok = c in charset
+                if ok:
                     good += 1
             if total and good / total > best_score:
                 best_score = good / total
@@ -209,6 +253,163 @@ def _scoring_mask(blob: bytes):
             return None
         mask[r] = best_m
     return bytes(mask)
+
+
+def _enumerate_masks(sets, check, node_budget: int = 20000):
+    """按残差类回溯枚举掩码，带全局节点预算（防组合爆炸把提取挂死）。
+
+    返回命中的掩码字节，或在预算内无解时返回 None。
+    """
+    combo = [0] * 32
+    nodes = [0]
+    found = []
+
+    def rec(r: int) -> bool:
+        if r == 32:
+            mask = bytes(combo)
+            if check(mask):
+                found.append(mask)
+                return True
+            return False
+        for m in sorted(sets[r]):
+            nodes[0] += 1
+            if nodes[0] > node_budget:
+                return False
+            combo[r] = m
+            if rec(r + 1):
+                return True
+        return False
+
+    rec(0)
+    return found[0] if found else None
+
+
+def _known_plaintext_mask(blob: bytes, check):
+    """已知明文 crib：用 WCDB 配置里稳定的 PRAGMA 长句反推掩码。
+
+    长句覆盖全部 32 个残差类时可直接得到完整掩码；短句缺的残差类用
+    "配置字符集打分"补齐（补错时 check 会否掉）。
+    """
+    n = len(blob)
+    if n < 32:
+        return None
+    fill = _scoring_mask(blob, CONFIG_TEXT_CHARSET)
+    tried = set()
+    for token in KNOWN_PLAINTEXT_TOKENS:
+        tlen = len(token)
+        for p in range(0, n - tlen + 1):
+            slots = [None] * 32
+            ok = True
+            for i in range(tlen):
+                r = (p + i) % 32
+                v = blob[p + i] ^ token[i]
+                if slots[r] is None:
+                    slots[r] = v
+                elif slots[r] != v:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            if any(v is None for v in slots):
+                if fill is None:
+                    continue
+                cand = bytes(slots[r] if slots[r] is not None else fill[r]
+                             for r in range(32))
+            else:
+                cand = bytes(slots)
+            if cand in tried:
+                continue
+            tried.add(cand)
+            if check(cand):
+                return cand
+    return None
+
+
+def _recover_mask(blob: bytes, check):
+    """按"精确度优先"尝试多种掩码恢复法，返回 (mask|None, 方法名)。
+
+    顺序考量：
+      1. 已知明文 crib —— 掩码整体变了也能从稳定 PRAGMA 长句反推，最稳；
+      2. x'' 字面量 crib —— 4.1.x 形态，结构约束强；
+      3. ASCII 打分 —— 无可用结构时的最后兜底（歧义大，靠 check 否掉）。
+    不假设"裸 hex 无包裹"：64 位 hex 只能把每类掩码收窄到十几个候选，
+    32 类组合爆炸，既慢又不可靠；该场景由 1 + 裸 hex 候选提取覆盖。
+    """
+    if not blob:
+        return None, ""
+    m = _known_plaintext_mask(blob, check)
+    if m is not None:
+        return m, "known-plaintext"
+    if len(blob) <= _CRIB_BLOB_MAX:
+        m = _crib_masks(blob, check)
+        if m is not None:
+            return m, "literal"
+    for charset in (CONFIG_TEXT_CHARSET, None):
+        sm = _scoring_mask(blob, charset)
+        if sm is not None and check(sm):
+            return sm, "scoring"
+    return None, ""
+
+
+def _recover_mask_all(blobs, check, dbg=None):
+    """逐个 blob 尝试掩码恢复（4.2 上 blobs[0] 往往不是密码配置），带总预算。"""
+    deadline = time.monotonic() + _MASK_SOLVE_BUDGET_S
+    order = sorted(
+        range(len(blobs)),
+        key=lambda i: (not (_BLOB_MIN_LEN <= len(blobs[i]) <= _CRIB_BLOB_MAX),
+                       -len(blobs[i])))
+    for tried_n, i in enumerate(order):
+        if time.monotonic() > deadline:
+            if dbg:
+                dbg(f"[cipher] 掩码求解超预算 {_MASK_SOLVE_BUDGET_S}s，"
+                    f"已尝试 {tried_n}/{len(order)} 个 blob")
+            break
+        mask, how = _recover_mask(blobs[i], check)
+        if mask is not None:
+            if dbg:
+                dbg(f"[cipher] 掩码恢复命中 blob#{i}"
+                    f"（{how}，len={len(blobs[i])}）")
+            return mask, f"{how}@blob#{i}"
+    return None, ""
+
+
+def _blob_diag(blobs) -> str:
+    """只给形态统计（数量/长度/最佳可打印率），绝不含 blob 内容——里面就是密钥。"""
+    if not blobs:
+        return "blobs=0"
+    lens = [len(b) for b in blobs]
+    best = 0.0
+    for b in blobs[:16]:
+        sm = _scoring_mask(b, CONFIG_TEXT_CHARSET) or _scoring_mask(b)
+        if sm:
+            dec = _xor_repeat(b[:_SCORING_SLICE], sm)
+            good = sum(1 for c in dec
+                       if c == 0 or c in (9, 10, 13) or 0x20 <= c <= 0x7E)
+            best = max(best, good / len(dec))
+    return (f"blobs={len(blobs)} len_min={min(lens)} len_max={max(lens)} "
+            f"best_printable={best:.2f}")
+
+
+def _read_blob(h, config_ptr):
+    """按候选偏移读取 config 对象 → blob；命中第一个可用槽位即返回。
+
+    4.1.x 实测偏移 0x88；4.2 起对象布局可能变化，按 CONFIG_OBJ_OFFSETS
+    顺序尝试（读失败或长度不合理就换下一个），命中即用。
+    """
+    for off in CONFIG_OBJ_OFFSETS:
+        obj = winproc.read_mem(h, config_ptr + off, 0x28)
+        if not obj or len(obj) < 0x18:
+            continue
+        data_ptr = _u64_from(obj, 0x8)
+        data_len = _u64_from(obj, 0x10)
+        if not (0 < data_len <= CONFIG_BLOB_MAX):
+            continue
+        if not (0x10000 <= data_ptr < winproc.MAX_USER_ADDRESS):
+            continue
+        blob = winproc.read_mem(h, data_ptr, int(data_len))
+        if blob and len(blob) == data_len:
+            return blob
+    return None
 
 
 def extract(ctx) -> int:
@@ -287,18 +488,14 @@ def extract(ctx) -> int:
                                     and _u64_from(node, 0x18) == len(CONFIG_CIPHER_NAME)):
                                 config_ptr = _u64_from(node, 0x28)
                                 if 0x10000 <= config_ptr < winproc.MAX_USER_ADDRESS:
-                                    obj = winproc.read_mem(h, config_ptr + 0x88, 0x28)
-                                    if obj and len(obj) >= 0x18:
-                                        n_cfg += 1
-                                        data_ptr = _u64_from(obj, 0x8)
-                                        data_len = _u64_from(obj, 0x10)
-                                        if (0 < data_len <= CONFIG_BLOB_MAX
-                                                and 0x10000 <= data_ptr < winproc.MAX_USER_ADDRESS):
-                                            blob = winproc.read_mem(h, data_ptr, int(data_len))
-                                            if blob and len(blob) == data_len and blob not in seen:
-                                                n_blob += 1
-                                                seen.add(blob)
-                                                blobs.append(blob)
+                                    n_cfg += 1
+                                    # 4.2 适配：对象内 blob 指针偏移可能漂移，
+                                    # 按 CONFIG_OBJ_OFFSETS 逐个槽位试（见 _read_blob）
+                                    blob = _read_blob(h, config_ptr)
+                                    if blob is not None and blob not in seen:
+                                        n_blob += 1
+                                        seen.add(blob)
+                                        blobs.append(blob)
                         pos = data.find(pat, pos + 1)
             dbg(f"[cipher] PID={pid} 指针链: node命中={n_node} config命中={n_cfg} "
                 f"blob命中={n_blob} RPM失败={winproc._stats.get('rpm_fail', 0)}")
@@ -329,7 +526,8 @@ def extract(ctx) -> int:
             # 进程跳过求解。
             if not pid_found and len(key_map) < total_salts:
                 log("[cipher] 内置掩码未命中，启用验证引导的掩码求解…")
-                dbg(f"[cipher] 掩码求解仅用 blob[0]（共 {len(blobs)} 个）")
+                dbg(f"[cipher] 掩码求解 {len(blobs)} 个 blob，"
+                    f"预算 {_MASK_SOLVE_BUDGET_S}s")
 
                 def check(mask_bytes, _blobs=blobs):
                     for blob in _blobs:
@@ -341,17 +539,19 @@ def extract(ctx) -> int:
                             return True
                     return False
 
-                mask = _crib_masks(blobs[0], check)
-                if mask is None:
-                    sm = _scoring_mask(blobs[0])
-                    if sm is not None and check(sm):
-                        mask = sm
+                # issue #49：4.2 上 blobs[0] 往往不是密码配置（实测 42 个 blob），
+                # 逐 blob 试；方法按 hexrun → x'' 字面量 → 已知明文 → 打分递进。
+                mask, how = _recover_mask_all(blobs, check, dbg)
                 if mask is not None:
-                    log(f"[cipher] 求解掩码: {mask.hex()}")
+                    log(f"[cipher] 求解掩码({how}): {mask.hex()}")
                     pid_found = True
                 else:
-                    # 审计 §3.4:292-311：crib 与打分两路都失败必须可见
-                    dbg("[cipher] 掩码求解失败: crib 与 ASCII 打分均未命中")
+                    # 4.1.x 从未走到这里；4.2 失败必须可见且可反馈（不含密钥）
+                    log(f"[cipher] ⚠ 掩码求解失败：{_blob_diag(blobs)}")
+                    log("[cipher] 内置掩码与 hexrun/字面量/已知明文/打分 均未命中")
+                    log("[cipher] 请把日志级别调为 detailed 后重跑"
+                        "（设置→日志模式，或环境变量 SIWX_LOG_LEVEL=detailed），"
+                        "把 [cipher] 开头的行反馈给维护者（日志已脱敏，不含密钥）")
         finally:
             winproc.close_handle(h)
         # P3-5：只有"该进程贡献了密钥但仍有 salt 未覆盖"才继续下一个 PID；

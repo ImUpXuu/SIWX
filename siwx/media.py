@@ -624,23 +624,41 @@ def thumb_paths(wxid_full: str, chat: str, local_id: int, ts: int):
 _VIDEO_IDX_MEMO: dict = {}
 
 
-def video_index(wxid_full: str) -> dict:
+def video_index(wxid_full: str, extra_roots=()) -> dict:
     """该账号 msg/video/ 下 {md5: {"video": Path, "thumb": Path}} 索引（TTL memo）。
 
     月份目录未知（覆盖年份不定），一次全量扫描建索引（实测 749 文件毫秒级），
     之后按 md5 直查。多数据根（换盘/迁移残留）全合并：同 md5 取更大的文件，
     防半成品/中断下载的空壳顶掉完整文件。
+
+    extra_roots：调用方已知的账号数据根（导出链路经 media_backup._account_root
+    定位到的那一个）。与自动发现结果合并去重——这样"导出"与"网页预览"共用
+    同一套选取规则（同 md5 取最大），不会再出现两边拿到不同副本的情况。
     """
+    extra = tuple(Path(r) for r in extra_roots)
+    memo_key = (wxid_full, tuple(sorted(str(r) for r in extra)))
     now = time.time()
-    hit = _VIDEO_IDX_MEMO.get(wxid_full)
+    hit = _VIDEO_IDX_MEMO.get(memo_key)
     if hit is not None and now - hit[0] < _CACHE_ROOTS_TTL:
         return hit[1]
     from siwx.discover import find_wechat_data_dirs
-    idx: dict = {}
+    roots = []
     for wxid, db in find_wechat_data_dirs():
         if wxid != wxid_full:
             continue
-        video_root = Path(db).parent / "msg" / "video"
+        roots.append(Path(db).parent)
+    roots.extend(extra)
+    idx: dict = {}
+    seen_roots = set()
+    for root in roots:
+        try:
+            root_key = str(root.resolve()).casefold()
+        except OSError:
+            root_key = str(root).casefold()
+        if root_key in seen_roots:
+            continue
+        seen_roots.add(root_key)
+        video_root = root / "msg" / "video"
         if not video_root.is_dir():
             continue
         try:
@@ -659,19 +677,19 @@ def video_index(wxid_full: str) -> dict:
                     continue
                 name = f.name
                 if name.endswith(".mp4"):
-                    md5, key = name[:-4], "video"
+                    md5, kind = name[:-4], "video"
                 elif name.endswith("_thumb.jpg"):
-                    md5, key = name[:-10], "thumb"
+                    md5, kind = name[:-10], "thumb"
                 else:
                     continue
                 ent = idx.setdefault(md5, {})
-                old = ent.get(key)
+                old = ent.get(kind)
                 try:
                     if old is None or f.stat().st_size > old.stat().st_size:
-                        ent[key] = f
+                        ent[kind] = f
                 except OSError:
                     continue
-    _VIDEO_IDX_MEMO[wxid_full] = (now, idx)
+    _VIDEO_IDX_MEMO[memo_key] = (now, idx)
     return idx
 
 
